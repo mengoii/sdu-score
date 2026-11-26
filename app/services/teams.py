@@ -1,3 +1,6 @@
+from sqlalchemy import or_, select
+
+from app.db.models import Match, Team
 from app.enums import MatchStatus
 from app.errors import ConflictError
 from app.schemas.team import TeamCreate, TeamUpdate
@@ -9,12 +12,12 @@ def get_team(store, team_id: int):
 
 
 def team_matches(store, team_id: int, status: MatchStatus | None = None, tournament_id: int | None = None):
-    matches = [m for m in store.matches.all() if team_id in (m.home_team_id, m.away_team_id)]
+    query = select(Match).where(or_(Match.home_team_id == team_id, Match.away_team_id == team_id))
     if status:
-        matches = [m for m in matches if m.status == status]
+        query = query.where(Match.status == status)
     if tournament_id:
-        matches = [m for m in matches if m.tournament_id == tournament_id]
-    return sorted(matches, key=lambda m: m.kickoff)
+        query = query.where(Match.tournament_id == tournament_id)
+    return list(store.session.scalars(query.order_by(Match.kickoff)))
 
 
 def _check_name_unique(store, name: str, exclude_id: int | None = None) -> None:
@@ -24,12 +27,12 @@ def _check_name_unique(store, name: str, exclude_id: int | None = None) -> None:
 
 
 def list_teams(store, faculty_id: int | None = None, search: str | None = None):
-    teams = store.teams.all()
+    query = select(Team)
     if faculty_id:
-        teams = [t for t in teams if t.faculty_id == faculty_id]
+        query = query.where(Team.faculty_id == faculty_id)
     if search:
-        teams = [t for t in teams if search.lower() in t.name.lower()]
-    return sorted(teams, key=lambda t: t.name)
+        query = query.where(Team.name.icontains(search, autoescape=True))
+    return list(store.session.scalars(query.order_by(Team.name)))
 
 
 def get_team_detail(store, team_id: int) -> dict:

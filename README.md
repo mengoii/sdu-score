@@ -1,62 +1,138 @@
 # SDU Score API
 
-**SDU Score** — a SofaScore-style API for SDU student football: faculties, teams and rosters, tournaments
-and fixtures, live goals and cards, league tables and top scorers.
+**SDU Score** — a SofaScore-style site for SDU student football: the SDU Football Cup (SFC) and
+SDU Football League (SFL) from 2021 to today, with results, match timelines, league and group tables,
+top scorers, team and player pages. It is a FastAPI REST API plus a plain HTML/CSS/JS website.
 
-Assignment 5: FastAPI + Pydantic REST API with **in-memory storage** (no database yet).
+The match history (≈800 matches, 4 000+ goals and cards) is imported from the
+SDU Football Association Telegram channel export in `data/sfa_channel.json`.
+
+Built with FastAPI, Pydantic, SQLAlchemy 2, Alembic and PostgreSQL.
+
+> Assignment 5 (in-memory version) is tagged `a5-in-memory`; `git checkout a5-in-memory` to see it.
+> The current version (Assignment 6) stores everything in PostgreSQL, so data survives restarts.
 
 ## Run
 
-Needs Python 3.11+.
+Needs Python 3.11+ and Docker (for PostgreSQL).
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
+
+docker compose up -d          # PostgreSQL 16 on localhost:5432
+alembic upgrade head          # create the tables
+python -m app.importers.sfa_import data/sfa_channel.json --reset   # real match history
 uvicorn app.main:app --reload
 ```
 
-API docs: http://127.0.0.1:8000/docs. Read endpoints are public. For write endpoints click **Authorize**
+Website: http://127.0.0.1:8000/ · API docs: http://127.0.0.1:8000/docs
+
+No Docker on macOS? `scripts/dev_db.sh` starts a local PostgreSQL 16 on the same port with the same
+user and databases (`scripts/dev_db.sh stop` to stop it). Or point `DATABASE_URL` in `.env` at any PostgreSQL you have.
+
+Open http://127.0.0.1:8000/docs. Read endpoints are public. For write endpoints click **Authorize**
 and enter the admin key (`sdu-admin-key` by default, `ADMIN_API_KEY` in `.env`).
 
-Data is kept in memory. Every start loads demo data (`app/seed.py`): 4 faculties, 4 teams with 8 players each,
-and the "SDU Autumn Cup" tournament (ongoing, 4 matches played, 2 scheduled for 2026-11-26).
-Changes are lost when the server restarts.
+Instead of the real history you can load small demo data with `python -m app.seed` (only into an empty database): 4 faculties, 4 teams with 8 players each, and the
+"SDU Autumn Cup" tournament (ongoing, 4 matches played, 2 scheduled for 2026-11-26).
 
-Run the automated checks with `pytest`.
+Run the automated checks with `pytest`. They use `TEST_DATABASE_URL` (a separate database that
+docker compose creates for you) and are skipped if it isn't set.
+
+## Database
+
+```
+faculties    id PK, name UNIQUE, code UNIQUE
+teams        id PK, name UNIQUE, faculty_id FK→faculties (RESTRICT), coach_name
+players      id PK, team_id FK→teams (CASCADE), student_id UNIQUE, jersey_number CHECK 1–99,
+             position enum, UNIQUE(team_id, jersey_number)
+tournaments  id PK, name, season, start_date, end_date CHECK ≥ start_date, max_teams CHECK 2–32,
+             status enum, UNIQUE(name, season)
+enrollments  id PK, tournament_id FK (CASCADE), team_id FK (CASCADE), UNIQUE(tournament_id, team_id)
+matches      id PK, tournament_id FK (CASCADE), home_team_id / away_team_id FK→teams (RESTRICT),
+             CHECK home ≠ away, kickoff, venue, status enum, home_score, away_score
+match_events id PK, match_id FK (CASCADE), player_id / assist_player_id FK→players (RESTRICT),
+             team_id FK→teams, type enum, minute CHECK 1–130, is_auto
+```
+
+One-to-many: faculty → teams, team → players, tournament → matches, match → events.
+Many-to-many: tournaments ↔ teams through `enrollments`.
+
+The services check every rule first and return a clear error; the database constraints are a second
+line of defence (a constraint violation is returned as 409 instead of a crash).
+
+Migrations live in `alembic/versions/`. Useful commands:
+
+```bash
+alembic upgrade head                       # apply
+alembic downgrade base                     # drop everything
+alembic revision --autogenerate -m "..."   # after changing app/db/models.py
+```
 
 ## Project structure
 
 ```
 app/
-  main.py           app setup, routers, error handlers, demo data on startup
+  main.py           app setup, routers, error handlers, demo seed on startup
   config.py         settings from environment / .env
-  deps.py           admin API-key check, the shared in-memory store
+  deps.py           admin API-key check, storage dependency (one DB session per request)
   errors.py         domain errors -> JSON {"error": {code, message, details}}
   enums.py          positions, tournament/match statuses, event types
   schemas/          Pydantic request/response models (validation)
   services/         business logic (all rules live here)
-  repositories/     Store/Table interface (base.py) and its in-memory implementation (memory.py)
+  db/               SQLAlchemy base, models (tables + relationships), engine and session
+  repositories/     Store/Table interface and its SQLAlchemy implementation
   routers/          thin HTTP handlers grouped by resource
-  seed.py           demo data, created through the services
-tests/              end-to-end API tests (fresh in-memory data for every test)
+  importers/        Telegram channel parser (sfa_parser.py) and database import (sfa_import.py)
+  static/           the website: index.html, app.css, app.js (served at /)
+  seed.py           demo data, created through the services (python -m app.seed)
+alembic/            migration environment and versions
+data/               Telegram channel export used for the import
+scripts/dev_db.sh   PostgreSQL without Docker (macOS)
+docker-compose.yml  PostgreSQL for development and tests
+tests/              end-to-end API tests against PostgreSQL
 ```
 
 Routers only parse the request and call a service. Services hold every business rule and talk to
 storage through a small `Store`/`Table` interface, so the storage can be swapped without touching them.
 
+## Importing the Telegram channel
+
+```bash
+python -m app.importers.sfa_import data/sfa_channel.json --reset
+```
+
+`--reset` deletes all existing data first. To refresh with a newer export, export the channel from
+Telegram Desktop as JSON and import the new `result.json` the same way.
+
+The parser (`app/importers/sfa_parser.py`) reads the free-text match posts, which changed format over the years:
+competition and season from the first line (`SFC 2024`, `SFL 2025 Qualification`), stage, group, tour and leg,
+the score line, and each event line (⚽ goal with assist in brackets, OG/автогол, 🟨/🔶 yellow, 🟥/🛑 red, ❌ missed
+penalty is ignored, penalty shoot-outs). It decides which team an event belongs to from the team name in the
+line, from the running score (`1-2`), or from the same player's other matches in that season.
+About 4% of events (mostly 2021–22 posts that name no team) can't be assigned and are skipped; the match score
+always comes from the result line. Different spellings of a team (`Snow kids` / `FC Snow Kids`) are merged.
+
+Imported matches are written straight to the database as finished; the live-match rules apply to matches
+recorded through the API.
+
+## Website
+
+`app/static/` — no build step, served by FastAPI at `/`, uses the same REST API:
+home (latest results, all-time top scorers, champions), tournament (matches by stage, league/group tables with
+form, top scorers), match (score, timeline, head-to-head), team and player pages, search.
+
 ## Data model
 
 ```
-Faculty 1──* Team 1──* Player
+Faculty 1──* Team 1──* Player          (faculty is optional)
 Tournament *──* Team        (Enrollment)
 Tournament 1──* Match       (home team, away team)
 Match 1──* MatchEvent       (goal, own goal, yellow card, red card; scorer, optional assist)
 ```
-
-Each resource is a dictionary of records keyed by an auto-increment id (`app/repositories/memory.py`).
-Relationships are kept by ids, and the services check them on every change (a player must belong to an
-existing team, both teams of a match must be enrolled, and so on).
 
 ## Workflows and business rules
 

@@ -1,16 +1,16 @@
 import secrets
+from collections.abc import Iterator
 
-from fastapi import Security
+from fastapi import Depends, Security
 from fastapi.security import APIKeyHeader
+from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.db.session import get_db
 from app.errors import UnauthorizedError
-from app.repositories.memory import MemoryStore
+from app.repositories.sql import SqlStore
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False, description="Admin key for write operations")
-
-# All data lives in this one in-memory store (filled with demo data on startup, see app/main.py).
-store = MemoryStore()
 
 
 def require_admin(api_key: str | None = Security(api_key_header)) -> None:
@@ -18,5 +18,5 @@ def require_admin(api_key: str | None = Security(api_key_header)) -> None:
         raise UnauthorizedError("Missing or invalid X-API-Key header")
 
 
-def get_store() -> MemoryStore:
-    return store
+def get_store(db: Session = Depends(get_db)) -> Iterator[SqlStore]:
+    yield SqlStore(db)

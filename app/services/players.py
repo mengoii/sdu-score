@@ -1,4 +1,7 @@
+from sqlalchemy import func, select
+
 from app.config import settings
+from app.db.models import Player
 from app.enums import MatchStatus, Position
 from app.errors import BusinessRuleError, ConflictError
 from app.schemas.player import PlayerCreate, PlayerUpdate
@@ -15,14 +18,16 @@ def full_name(player) -> str:
 
 
 def list_players(store, team_id: int | None = None, position: Position | None = None, search: str | None = None):
-    players = store.players.all()
+    query = select(Player)
     if team_id:
-        players = [p for p in players if p.team_id == team_id]
+        query = query.where(Player.team_id == team_id)
     if position:
-        players = [p for p in players if p.position == position]
+        query = query.where(Player.position == position)
     if search:
-        players = [p for p in players if search.lower() in full_name(p).lower()]
-    return sorted(players, key=lambda p: (p.team_id, p.jersey_number is None, p.jersey_number or 0))
+        query = query.where(
+            func.concat(Player.first_name, " ", Player.last_name).icontains(search, autoescape=True)
+        )
+    return list(store.session.scalars(query.order_by(Player.team_id, Player.jersey_number)))
 
 
 def list_team_players(store, team_id: int, position: Position | None = None):
@@ -81,9 +86,14 @@ def update_player(store, player_id: int, data: PlayerUpdate):
 
 def player_matches(store, player_id: int):
     """Matches in which the player scored, assisted or was booked, newest first."""
+    from app.db.models import Match, MatchEvent  # local import keeps the module header small
+
     get_player(store, player_id)
-    match_ids = {e.match_id for e in store.events.all() if player_id in (e.player_id, e.assist_player_id)}
-    return sorted((store.matches.get(i) for i in match_ids), key=lambda m: m.kickoff, reverse=True)
+    involved = select(MatchEvent.match_id).where(
+        (MatchEvent.player_id == player_id) | (MatchEvent.assist_player_id == player_id)
+    )
+    query = select(Match).where(Match.id.in_(involved)).order_by(Match.kickoff.desc())
+    return list(store.session.scalars(query))
 
 
 def delete_player(store, player_id: int) -> None:

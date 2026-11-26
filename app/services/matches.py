@@ -1,6 +1,10 @@
 from datetime import datetime, timedelta
 
+from sqlalchemy import or_, select
+from sqlalchemy.orm import selectinload
+
 from app.config import settings
+from app.db.models import Match
 from app.enums import EventType, MatchStatus, TournamentStatus
 from app.errors import BusinessRuleError, ConflictError
 from app.schemas.match import MatchCreate, MatchUpdate
@@ -26,24 +30,26 @@ def list_matches(
     limit: int | None = None,
     offset: int = 0,
 ):
-    items = store.matches.all()
+    query = select(Match).options(selectinload(Match.home_team), selectinload(Match.away_team))
     if tournament_id:
-        items = [m for m in items if m.tournament_id == tournament_id]
+        query = query.where(Match.tournament_id == tournament_id)
     if team_id:
-        items = [m for m in items if team_id in (m.home_team_id, m.away_team_id)]
+        query = query.where(or_(Match.home_team_id == team_id, Match.away_team_id == team_id))
     if status:
-        items = [m for m in items if m.status == status]
+        query = query.where(Match.status == status)
     if date_from:
-        items = [m for m in items if m.kickoff >= date_from]
+        query = query.where(Match.kickoff >= date_from)
     if date_to:
-        items = [m for m in items if m.kickoff <= date_to]
+        query = query.where(Match.kickoff <= date_to)
     if stage:
-        items = [m for m in items if m.stage == stage]
+        query = query.where(Match.stage == stage)
     if group_name:
-        items = [m for m in items if m.group_name == group_name.upper()]
-    items.sort(key=lambda m: (m.kickoff, m.id), reverse=newest_first)
-    items = items[offset:]
-    return items[:limit] if limit else items
+        query = query.where(Match.group_name == group_name.upper())
+    order = (Match.kickoff.desc(), Match.id.desc()) if newest_first else (Match.kickoff, Match.id)
+    query = query.order_by(*order).offset(offset)
+    if limit:
+        query = query.limit(limit)
+    return list(store.session.scalars(query))
 
 
 def list_tournament_matches(

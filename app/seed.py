@@ -1,7 +1,7 @@
 """Demo data so Swagger has something to show right away.
 
 It goes through the real services, so every business rule is applied to it too.
-It is loaded into the in-memory store every time the server starts (see app/main.py).
+Run once after `alembic upgrade head`:  python -m app.seed
 """
 
 from datetime import date, datetime
@@ -93,3 +93,15 @@ def seed(store) -> None:
             ))
         matches.finish_match(store, match.id)
 
+
+if __name__ == "__main__":
+    from app.db.session import SessionLocal
+    from app.repositories.sql import SqlStore
+
+    with SessionLocal() as session:
+        store = SqlStore(session)
+        if store.faculties.all():
+            print("Database already has data; seed skipped.")
+        else:
+            seed(store)
+            print("Demo data created.")

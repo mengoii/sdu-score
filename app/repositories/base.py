@@ -1,8 +1,8 @@
 """Storage interface used by the service layer.
 
-Services only talk to a ``Store`` made of ``Table`` objects. Assignment 5 implements it
-in memory (memory.py); a database implementation can be swapped in later without touching
-services, schemas or routers.
+Services only talk to a ``Store`` made of ``Table`` objects. Stage 1 (Assignment 5)
+implemented it in memory; Assignment 6 swaps in a SQLAlchemy implementation (sql.py)
+without touching services, schemas or routers.
 """
 
 from typing import Any, Protocol, TypeVar
@@ -20,6 +20,8 @@ class Table(Protocol[T]):
 
 
 class Store(Protocol):
+    session: Any  # the SQLAlchemy session, used for queries that need joins or aggregates
+
     faculties: Table
     teams: Table
     players: Table
