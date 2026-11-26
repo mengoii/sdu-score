@@ -10,16 +10,21 @@ TeamName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2,
 CoachName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=60)]
 
 
+OWNER_HELP = "User who manages the team. Defaults to you; only administrators may set someone else."
+
+
 class TeamCreate(BaseModel):
     name: TeamName = Field(examples=["ENS Eagles"])
     faculty_id: int | None = Field(default=None, gt=0, examples=[1])
     coach_name: CoachName | None = Field(default=None, examples=["Bekzat Ospanov"])
+    owner_id: int | None = Field(default=None, gt=0, description=OWNER_HELP)
 
 
 class TeamUpdate(BaseModel):
     name: TeamName | None = None
     faculty_id: int | None = Field(default=None, gt=0)
     coach_name: CoachName | None = None
+    owner_id: int | None = Field(default=None, gt=0, description="Hand the team to another user (administrators only)")
 
 
 class TeamRead(ORMModel):
@@ -27,6 +32,7 @@ class TeamRead(ORMModel):
     name: str
     faculty_id: int | None
     coach_name: str | None
+    owner_id: int | None = Field(description="User who manages the team (null: only administrators)")
 
 
 class TeamDetail(TeamRead):

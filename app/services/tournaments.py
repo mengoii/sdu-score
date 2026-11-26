@@ -2,6 +2,7 @@ from app.enums import MatchStatus, TournamentStatus
 from app.errors import BusinessRuleError, ConflictError, NotFoundError
 from app.schemas.tournament import EnrollmentCreate, TournamentCreate, TournamentUpdate
 from app.services.common import changes, get_or_404
+from app.services.permissions import ensure_team_manager
 from app.services.teams import get_team
 
 
@@ -131,9 +132,11 @@ def is_enrolled(store, tournament_id: int, team_id: int) -> bool:
     return bool(store.enrollments.where(tournament_id=tournament_id, team_id=team_id))
 
 
-def enroll_team(store, tournament_id: int, data: EnrollmentCreate):
+def enroll_team(store, tournament_id: int, data: EnrollmentCreate, actor):
+    """Team managers enroll their own teams; administrators can enroll any team."""
     t = get_tournament(store, tournament_id)
     team = get_team(store, data.team_id)
+    ensure_team_manager(actor, team, "enroll it in a tournament")
     if t.status != TournamentStatus.UPCOMING:
         raise ConflictError(f"Registration is closed: tournament is {t.status}")
     if is_enrolled(store, tournament_id, team.id):
@@ -146,9 +149,10 @@ def enroll_team(store, tournament_id: int, data: EnrollmentCreate):
     return team
 
 
-def withdraw_team(store, tournament_id: int, team_id: int) -> None:
+def withdraw_team(store, tournament_id: int, team_id: int, actor) -> None:
     t = get_tournament(store, tournament_id)
     team = get_team(store, team_id)
+    ensure_team_manager(actor, team, "withdraw it from a tournament")
     enrollment = store.enrollments.where(tournament_id=tournament_id, team_id=team_id)
     if not enrollment:
         raise NotFoundError(f"Team '{team.name}' is not enrolled in this tournament")

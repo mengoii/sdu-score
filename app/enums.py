@@ -1,6 +1,11 @@
 from enum import StrEnum
 
 
+class UserRole(StrEnum):
+    USER = "user"  # a team manager: manages the teams they own
+    ADMIN = "admin"  # league organiser: manages everything
+
+
 class Position(StrEnum):
     GOALKEEPER = "GK"
     DEFENDER = "DF"

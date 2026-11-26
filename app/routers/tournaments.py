@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Path, Query, status
 
-from app.deps import get_store, require_admin
+from app.deps import CurrentUser, get_store, require_admin
 from app.enums import MatchStatus, TournamentStatus
 from app.schemas.match import MatchCreate, MatchRead
 from app.schemas.team import TeamRead
@@ -70,21 +70,21 @@ def list_enrolled_teams(tournament_id: int = TournamentId, store=Depends(get_sto
     "/{tournament_id}/teams",
     response_model=TeamRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=admin,
-    summary="Enroll a team",
+    summary="Enroll a team (its manager or an admin)",
 )
-def enroll_team(data: EnrollmentCreate, tournament_id: int = TournamentId, store=Depends(get_store)):
-    return service.enroll_team(store, tournament_id, data)
+def enroll_team(data: EnrollmentCreate, user: CurrentUser, tournament_id: int = TournamentId, store=Depends(get_store)):
+    return service.enroll_team(store, tournament_id, data, user)
 
 
 @router.delete(
     "/{tournament_id}/teams/{team_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=admin,
-    summary="Withdraw a team",
+    summary="Withdraw a team (its manager or an admin)",
 )
-def withdraw_team(tournament_id: int = TournamentId, team_id: int = Path(gt=0), store=Depends(get_store)):
-    service.withdraw_team(store, tournament_id, team_id)
+def withdraw_team(
+    user: CurrentUser, tournament_id: int = TournamentId, team_id: int = Path(gt=0), store=Depends(get_store)
+):
+    service.withdraw_team(store, tournament_id, team_id, user)
 
 
 @router.get("/{tournament_id}/matches", response_model=list[MatchRead])

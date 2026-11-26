@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 class AppError(Exception):
     status_code = status.HTTP_400_BAD_REQUEST
     code = "bad_request"
+    headers: dict[str, str] | None = None
 
     def __init__(self, message: str, details: Any = None):
         super().__init__(message)
@@ -40,8 +41,18 @@ class BusinessRuleError(AppError):
 
 
 class UnauthorizedError(AppError):
+    """Not logged in: no token, a bad or expired token, or wrong credentials."""
+
     status_code = status.HTTP_401_UNAUTHORIZED
     code = "unauthorized"
+    headers = {"WWW-Authenticate": "Bearer"}
+
+
+class ForbiddenError(AppError):
+    """Logged in, but not allowed to do this (wrong role, not the owner, disabled account)."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+    code = "forbidden"
 
 
 def _error_body(code: str, message: str, details: Any = None) -> dict:
@@ -57,6 +68,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_body(exc.code, exc.message, exc.details),
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

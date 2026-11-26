@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Path, Query, status
 
-from app.deps import get_store, require_admin
+from app.deps import CurrentUser, get_store
 from app.enums import MatchStatus, Position
 from app.schemas.match import MatchRead
 from app.schemas.player import PlayerCreate, PlayerRead
@@ -11,7 +11,6 @@ from app.services import stats as stats_service
 from app.services import teams as service
 
 router = APIRouter(prefix="/teams", tags=["Teams & Rosters"])
-admin = [Depends(require_admin)]
 TeamId = Path(gt=0, description="Team ID")
 
 
@@ -24,9 +23,9 @@ def list_teams(
     return service.list_teams(store, faculty_id, search)
 
 
-@router.post("", response_model=TeamRead, status_code=status.HTTP_201_CREATED, dependencies=admin)
-def create_team(data: TeamCreate, store=Depends(get_store)):
-    return service.create_team(store, data)
+@router.post("", response_model=TeamRead, status_code=status.HTTP_201_CREATED, summary="Create a team (you become its manager)")
+def create_team(data: TeamCreate, user: CurrentUser, store=Depends(get_store)):
+    return service.create_team(store, data, user)
 
 
 @router.get("/{team_id}", response_model=TeamDetail, summary="Team with faculty, roster and tournaments")
@@ -34,14 +33,14 @@ def get_team(team_id: int = TeamId, store=Depends(get_store)):
     return service.get_team_detail(store, team_id)
 
 
-@router.patch("/{team_id}", response_model=TeamRead, dependencies=admin)
-def update_team(data: TeamUpdate, team_id: int = TeamId, store=Depends(get_store)):
-    return service.update_team(store, team_id, data)
+@router.patch("/{team_id}", response_model=TeamRead, summary="Edit a team (its manager or an admin)")
+def update_team(data: TeamUpdate, user: CurrentUser, team_id: int = TeamId, store=Depends(get_store)):
+    return service.update_team(store, team_id, data, user)
 
 
-@router.delete("/{team_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=admin)
-def delete_team(team_id: int = TeamId, store=Depends(get_store)):
-    service.delete_team(store, team_id)
+@router.delete("/{team_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a team (its manager or an admin)")
+def delete_team(user: CurrentUser, team_id: int = TeamId, store=Depends(get_store)):
+    service.delete_team(store, team_id, user)
 
 
 @router.get("/{team_id}/players", response_model=list[PlayerRead], summary="Team roster")
@@ -53,11 +52,10 @@ def list_team_players(team_id: int = TeamId, position: Position | None = None, s
     "/{team_id}/players",
     response_model=PlayerRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=admin,
-    summary="Register a player in the team",
+    summary="Register a player in the team (its manager or an admin)",
 )
-def add_player(data: PlayerCreate, team_id: int = TeamId, store=Depends(get_store)):
-    return player_service.add_player(store, team_id, data)
+def add_player(data: PlayerCreate, user: CurrentUser, team_id: int = TeamId, store=Depends(get_store)):
+    return player_service.add_player(store, team_id, data, user)
 
 
 @router.get("/{team_id}/matches", response_model=list[MatchRead])

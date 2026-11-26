@@ -1,6 +1,6 @@
 """End-to-end checks of the main workflows and their failure cases.
 
-Seed data: 4 faculties, 4 teams (ids 1-4, 8 players each, ids 1-32), tournament 1 "ongoing"
+Seed data: 3 users (1 admin, 2 = manager of team 1, 3 = manager of team 2), 4 faculties, 4 teams (ids 1-4, 8 players each, ids 1-32), tournament 1 "ongoing"
 with matches 1-4 finished and matches 5-6 scheduled on 2026-11-26.
 """
 
@@ -16,12 +16,12 @@ def error_code(resp):
     return resp.json()["error"]["code"]
 
 
-# ---------- auth & validation ----------
+# ---------- auth & validation (more in test_auth.py) ----------
 
-def test_write_needs_api_key(client):
+def test_write_needs_token(client):
     r = client.post("/faculties", json={"name": "Medicine", "code": "MED"})
     assert r.status_code == 401 and error_code(r) == "unauthorized"
-    r = client.post("/faculties", json={"name": "Medicine", "code": "MED"}, headers={"X-API-Key": "wrong"})
+    r = client.post("/faculties", json={"name": "Medicine", "code": "MED"}, headers={"Authorization": "Bearer wrong"})
     assert r.status_code == 401
 
 

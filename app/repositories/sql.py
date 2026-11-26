@@ -44,6 +44,7 @@ class SqlTable(Generic[T]):
 class SqlStore:
     def __init__(self, session: Session):
         self.session = session
+        self.users = SqlTable(session, models.User)
         self.faculties = SqlTable(session, models.Faculty)
         self.teams = SqlTable(session, models.Team)
         self.players = SqlTable(session, models.Player)

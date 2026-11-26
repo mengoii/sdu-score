@@ -9,9 +9,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_name: str = "SDU Score API"
-    admin_api_key: str = "sdu-admin-key"
     database_url: str = "postgresql+psycopg://sdu:sdu@localhost:5432/sdu_score"
     test_database_url: str | None = None  # used only by pytest
+
+    # Authentication (JWT access tokens). Set JWT_SECRET_KEY in .env for anything but local development.
+    jwt_secret_key: str = "dev-only-secret-change-me-in-the-env-file"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 60
 
     # Business rule constants
     roster_max_players: int = 25

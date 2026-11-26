@@ -5,6 +5,7 @@ from app.enums import MatchStatus
 from app.errors import ConflictError
 from app.schemas.team import TeamCreate, TeamUpdate
 from app.services.common import changes, get_or_404
+from app.services.permissions import ensure_admin, ensure_team_manager
 
 
 def get_team(store, team_id: int):
@@ -42,24 +43,39 @@ def get_team_detail(store, team_id: int) -> dict:
         "name": team.name,
         "faculty_id": team.faculty_id,
         "coach_name": team.coach_name,
+        "owner_id": team.owner_id,
         "faculty": team.faculty,
         "players": team.players,
         "tournament_ids": sorted(e.tournament_id for e in team.enrollments),
     }
 
 
-def create_team(store, data: TeamCreate):
+def _check_owner(store, actor, owner_id: int | None) -> None:
+    """Only administrators can make someone else (or nobody) the manager of a team."""
+    if owner_id != actor.id:
+        ensure_admin(actor, "assign a team to another manager")
+    if owner_id is not None:
+        get_or_404(store.users, owner_id, "User")
+
+
+def create_team(store, data: TeamCreate, actor):
+    """The creator becomes the team's manager unless an administrator picks someone else."""
     if data.faculty_id is not None:
         get_or_404(store.faculties, data.faculty_id, "Faculty")
+    owner_id = data.owner_id if "owner_id" in data.model_fields_set else actor.id
+    _check_owner(store, actor, owner_id)
     _check_name_unique(store, data.name)
-    team = store.teams.add(name=data.name, faculty_id=data.faculty_id, coach_name=data.coach_name)
+    team = store.teams.add(name=data.name, faculty_id=data.faculty_id, coach_name=data.coach_name, owner_id=owner_id)
     store.commit()
     return team
 
 
-def update_team(store, team_id: int, data: TeamUpdate):
+def update_team(store, team_id: int, data: TeamUpdate, actor):
     team = get_team(store, team_id)
+    ensure_team_manager(actor, team)
     fields = changes(data)
+    if "owner_id" in fields and fields["owner_id"] != team.owner_id:
+        _check_owner(store, actor, fields["owner_id"])
     if fields.get("faculty_id") is not None:
         get_or_404(store.faculties, fields["faculty_id"], "Faculty")
     if "name" in fields:
@@ -69,9 +85,10 @@ def update_team(store, team_id: int, data: TeamUpdate):
     return team
 
 
-def delete_team(store, team_id: int) -> None:
+def delete_team(store, team_id: int, actor) -> None:
     """A team that already has matches is part of tournament history and cannot be deleted."""
     team = get_team(store, team_id)
+    ensure_team_manager(actor, team, "delete this team")
     matches = team_matches(store, team_id)
     if matches:
         raise ConflictError(

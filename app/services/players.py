@@ -6,6 +6,7 @@ from app.enums import MatchStatus, Position
 from app.errors import BusinessRuleError, ConflictError
 from app.schemas.player import PlayerCreate, PlayerUpdate
 from app.services.common import changes, get_or_404
+from app.services.permissions import ensure_team_manager
 from app.services.teams import get_team, team_matches
 
 
@@ -52,8 +53,9 @@ def _has_live_match(store, team_id: int) -> bool:
     return bool(team_matches(store, team_id, status=MatchStatus.LIVE))
 
 
-def add_player(store, team_id: int, data: PlayerCreate):
+def add_player(store, team_id: int, data: PlayerCreate, actor):
     team = get_team(store, team_id)
+    ensure_team_manager(actor, team, "register players in this team")
     _check_roster_space(store, team)
     _check_jersey_free(store, team, data.jersey_number)
     existing = store.players.where(student_id=data.student_id) if data.student_id else []
@@ -65,12 +67,15 @@ def add_player(store, team_id: int, data: PlayerCreate):
     return player
 
 
-def update_player(store, player_id: int, data: PlayerUpdate):
+def update_player(store, player_id: int, data: PlayerUpdate, actor):
     player = get_player(store, player_id)
+    ensure_team_manager(actor, player.team, "edit its players")
     fields = changes(data)
     target_team = get_team(store, fields.get("team_id", player.team_id))
 
     if target_team.id != player.team_id:
+        # A manager can move players only between their own teams; other transfers go through an admin.
+        ensure_team_manager(actor, target_team, "receive a transferred player")
         if _has_live_match(store, player.team_id) or _has_live_match(store, target_team.id):
             raise ConflictError("Players cannot be transferred while either team is playing a live match")
         _check_roster_space(store, target_team)
@@ -96,8 +101,9 @@ def player_matches(store, player_id: int):
     return list(store.session.scalars(query))
 
 
-def delete_player(store, player_id: int) -> None:
+def delete_player(store, player_id: int, actor) -> None:
     player = get_player(store, player_id)
+    ensure_team_manager(actor, player.team, "remove its players")
     events = store.events.where(player_id=player_id) + store.events.where(assist_player_id=player_id)
     if events:
         raise ConflictError(

@@ -2,29 +2,42 @@
 
 It goes through the real services, so every business rule is applied to it too.
 Run once after `alembic upgrade head`:  python -m app.seed
+
+Demo accounts (local development only - see DEMO_USERS below):
+    admin  (administrator)          id 1
+    aidar  (manages ENS Eagles)     id 2
+    dana   (manages SBS Bulls)      id 3
+LSS Lions and EDU Wolves have no manager, so only administrators can edit them.
 """
 
 from datetime import date, datetime
 
-from app.enums import EventType, Position
+from app.enums import EventType, Position, UserRole
 from app.schemas.faculty import FacultyCreate
 from app.schemas.match import EventCreate, MatchCreate
 from app.schemas.player import PlayerCreate
 from app.schemas.team import TeamCreate
 from app.schemas.tournament import EnrollmentCreate, TournamentCreate
-from app.services import events, faculties, matches, players, teams, tournaments
+from app.schemas.user import RegisterRequest
+from app.services import auth, events, faculties, matches, players, teams, tournaments
 
+# (username, email, password, full name, role). Demo values for local development only.
+DEMO_USERS = [
+    ("admin", "admin@sdu.edu.kz", "Admin2026", "League Organiser", UserRole.ADMIN),
+    ("aidar", "aidar@sdu.edu.kz", "Eagles2026", "Aidar Nurlanov", UserRole.USER),
+    ("dana", "dana@sdu.edu.kz", "Bulls2026", "Dana Abenova", UserRole.USER),
+]
 FACULTIES = [
     ("Engineering and Natural Sciences", "ENS"),
     ("Business School", "SBS"),
     ("Law and Social Sciences", "LSS"),
     ("Education and Humanities", "EDU"),
 ]
-TEAMS = [
-    ("ENS Eagles", "ENS", "Arman Seitkali"),
-    ("SBS Bulls", "SBS", "Daniyar Abenov"),
-    ("LSS Lions", "LSS", "Yerlan Tokhtarov"),
-    ("EDU Wolves", "EDU", "Askar Zhumabekov"),
+TEAMS = [  # (name, faculty code, coach, manager username)
+    ("ENS Eagles", "ENS", "Arman Seitkali", "aidar"),
+    ("SBS Bulls", "SBS", "Daniyar Abenov", "dana"),
+    ("LSS Lions", "LSS", "Yerlan Tokhtarov", None),
+    ("EDU Wolves", "EDU", "Askar Zhumabekov", None),
 ]
 FIRST = ["Aidar", "Nursultan", "Alikhan", "Dias", "Temirlan", "Sanzhar", "Miras", "Yerassyl"]
 LAST = ["Nurlanov", "Bekov", "Serikov", "Omarov", "Karimov", "Akhmetov", "Sadykov", "Zhanibekov"]
@@ -36,13 +49,24 @@ def seed(store) -> None:
     if store.faculties.all():
         return
 
+    users = {}
+    for username, email, password, full_name, role in DEMO_USERS:
+        existing = store.users.where(username=username)
+        users[username] = existing[0] if existing else auth.create_user(
+            store, RegisterRequest(username=username, email=email, password=password, full_name=full_name), role=role
+        )
+    admin = users["admin"]
+
     faculty_ids = {}
     for name, code in FACULTIES:
         faculty_ids[code] = faculties.create_faculty(store, FacultyCreate(name=name, code=code)).id
 
     team_ids = []
-    for t_index, (name, code, coach) in enumerate(TEAMS):
-        team = teams.create_team(store, TeamCreate(name=name, faculty_id=faculty_ids[code], coach_name=coach))
+    for t_index, (name, code, coach, manager) in enumerate(TEAMS):
+        owner_id = users[manager].id if manager else None
+        team = teams.create_team(
+            store, TeamCreate(name=name, faculty_id=faculty_ids[code], coach_name=coach, owner_id=owner_id), admin
+        )
         team_ids.append(team.id)
         for p_index in range(8):
             players.add_player(store, team.id, PlayerCreate(
@@ -51,14 +75,14 @@ def seed(store) -> None:
                 student_id=f"2201{t_index:02d}{p_index:03d}",
                 jersey_number=[1, 2, 4, 5, 8, 6, 9, 10][p_index],
                 position=POSITIONS[p_index],
-            ))
+            ), admin)
 
     cup = tournaments.create_tournament(store, TournamentCreate(
         name="SDU Autumn Cup", season="2026/2027",
         start_date=date(2026, 11, 1), end_date=date(2026, 12, 20), max_teams=8,
     ))
     for team_id in team_ids:
-        tournaments.enroll_team(store, cup.id, EnrollmentCreate(team_id=team_id))
+        tournaments.enroll_team(store, cup.id, EnrollmentCreate(team_id=team_id), admin)
     tournaments.start_tournament(store, cup.id)
 
     a, b, c, d = team_ids

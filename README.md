@@ -7,10 +7,12 @@ top scorers, team and player pages. It is a FastAPI REST API plus a plain HTML/C
 The match history (≈800 matches, 4 000+ goals and cards) is imported from the
 SDU Football Association Telegram channel export in `data/sfa_channel.json`.
 
-Built with FastAPI, Pydantic, SQLAlchemy 2, Alembic and PostgreSQL.
+Built with FastAPI, Pydantic, SQLAlchemy 2, Alembic, PostgreSQL and JWT.
 
-> Assignment 5 (in-memory version) is tagged `a5-in-memory`; `git checkout a5-in-memory` to see it.
-> The current version (Assignment 6) stores everything in PostgreSQL, so data survives restarts.
+> Each assignment is a tagged commit, so you can open any stage (`git checkout assignment-5`):
+> - `assignment-5` — REST API with in-memory storage
+> - `assignment-6` — PostgreSQL with SQLAlchemy and Alembic, so data survives restarts
+> - `assignment-7` (current) — accounts, JWT login and role/ownership-based access control
 
 ## Run
 
@@ -25,6 +27,7 @@ cp .env.example .env
 docker compose up -d          # PostgreSQL 16 on localhost:5432
 alembic upgrade head          # create the tables
 python -m app.importers.sfa_import data/sfa_channel.json --reset   # real match history
+python -m app.create_admin --username admin --email admin@sdu.edu.kz   # first admin (asks for a password)
 uvicorn app.main:app --reload
 ```
 
@@ -33,20 +36,72 @@ Website: http://127.0.0.1:8000/ · API docs: http://127.0.0.1:8000/docs
 No Docker on macOS? `scripts/dev_db.sh` starts a local PostgreSQL 16 on the same port with the same
 user and databases (`scripts/dev_db.sh stop` to stop it). Or point `DATABASE_URL` in `.env` at any PostgreSQL you have.
 
-Open http://127.0.0.1:8000/docs. Read endpoints are public. For write endpoints click **Authorize**
-and enter the admin key (`sdu-admin-key` by default, `ADMIN_API_KEY` in `.env`).
+Open http://127.0.0.1:8000/docs. Read endpoints are public. For write endpoints register
+(`POST /auth/register`), then click **Authorize** and log in with your username (or email) and password.
 
-Instead of the real history you can load small demo data with `python -m app.seed` (only into an empty database): 4 faculties, 4 teams with 8 players each, and the
-"SDU Autumn Cup" tournament (ongoing, 4 matches played, 2 scheduled for 2026-11-26).
+Instead of the real history you can load small demo data with `python -m app.seed` (only into an empty database):
+3 demo accounts (`admin`, and the team managers `aidar` and `dana`; their passwords are in `DEMO_USERS` in
+`app/seed.py`), 4 faculties, 4 teams with 8 players each, and the "SDU Autumn Cup" tournament
+(ongoing, 4 matches played, 2 scheduled for 2026-11-26).
 
 Run the automated checks with `pytest`. They use `TEST_DATABASE_URL` (a separate database that
 docker compose creates for you) and are skipped if it isn't set.
 
+## Authentication and authorization (Assignment 7)
+
+| Endpoint | Who | What |
+|----------|-----|------|
+| `POST /auth/register` | anyone | create an account (JSON: `email`, `username`, `password`, optional `full_name`) → 201 |
+| `POST /auth/login` | anyone | form data `username` (or email) + `password` → `{"access_token", "token_type": "bearer", "expires_in", "user"}` |
+| `GET /auth/me` | logged in | my account and the teams I manage |
+| `GET /users/{id}` | yourself or admin | an account with its teams |
+| `GET /users?role=&search=` | admin | list accounts |
+| `PATCH /users/{id}` | admin | change `role`, block/unblock (`is_active`), `full_name` |
+| `DELETE /users/{id}` | admin | delete an account (its teams stay, without a manager) |
+
+Send the token as `Authorization: Bearer <access_token>`. In Swagger, **Authorize** does it for you
+(it logs in through `/auth/login`). Tokens are HS256 JWTs signed with `JWT_SECRET_KEY` and expire after
+`ACCESS_TOKEN_EXPIRE_MINUTES` (60). The token holds only the user id; role and status are read from the
+database on every request, so promoting, demoting or blocking someone takes effect immediately.
+
+**Passwords** are hashed with Argon2id (`pwdlib`) before they are stored; the plain password is never saved or
+returned. Registration rules: valid email, username of 3–30 letters/digits/`_`/`.`, password of 8–128 characters
+with at least one letter and one digit; email and username are unique (case-insensitive) → otherwise 409.
+Extra fields are rejected, so you can't register with `"role": "admin"` (422). Login with a wrong password or an
+unknown user gives the same 401 message, so the API doesn't reveal which accounts exist.
+
+**Roles and ownership**
+
+| Action | anyone | `user` (team manager) | `admin` (organiser) |
+|--------|:------:|:---------------------:|:-------------------:|
+| Read tournaments, matches, teams, players, stats | ✅ | ✅ | ✅ |
+| Create a team (you become its manager) | | ✅ | ✅ |
+| Edit / delete a team, add / edit / remove its players | | own teams only | any team |
+| Transfer a player | | between own teams only | any teams |
+| Enroll / withdraw a team in a tournament | | own teams only | any team |
+| Assign a team's manager (`owner_id`) | | | ✅ |
+| Faculties, tournaments, fixtures, live results and events | | | ✅ |
+| Manage user accounts | | own account (read) | ✅ |
+
+- Teams have an optional manager (`teams.owner_id → users.id`). Teams imported from Telegram have none, so only
+  admins can edit them until an admin assigns a manager with `PATCH /teams/{id}` `{"owner_id": ...}`.
+- An admin can't remove their own admin role, block or delete their own account (409), so the system always keeps an admin.
+- Blocked (`is_active: false`) users can't log in and their existing tokens stop working (403).
+- The checks run in the service layer (`app/services/permissions.py`); every business rule from Assignments 5–6
+  still applies to managers and admins.
+
+The first admin is created with `python -m app.create_admin --username admin --email admin@sdu.edu.kz`
+(it asks for the password; for an existing username it just promotes that account). After that, admins can
+promote other users with `PATCH /users/{id}` `{"role": "admin"}`. The Telegram import with `--reset` keeps accounts.
+
 ## Database
 
 ```
+users        id PK, email UNIQUE, username UNIQUE (both lower-case, CHECK), full_name, hashed_password,
+             role enum (user/admin), is_active, created_at
 faculties    id PK, name UNIQUE, code UNIQUE
-teams        id PK, name UNIQUE, faculty_id FK→faculties (RESTRICT), coach_name
+teams        id PK, name UNIQUE, faculty_id FK→faculties (RESTRICT), coach_name,
+             owner_id FK→users (SET NULL)
 players      id PK, team_id FK→teams (CASCADE), student_id UNIQUE, jersey_number CHECK 1–99,
              position enum, UNIQUE(team_id, jersey_number)
 tournaments  id PK, name, season, start_date, end_date CHECK ≥ start_date, max_teams CHECK 2–32,
@@ -58,7 +113,7 @@ match_events id PK, match_id FK (CASCADE), player_id / assist_player_id FK→pla
              team_id FK→teams, type enum, minute CHECK 1–130, is_auto
 ```
 
-One-to-many: faculty → teams, team → players, tournament → matches, match → events.
+One-to-many: user → teams (managed teams), faculty → teams, team → players, tournament → matches, match → events.
 Many-to-many: tournaments ↔ teams through `enrollments`.
 
 The services check every rule first and return a clear error; the database constraints are a second
@@ -77,15 +132,17 @@ alembic revision --autogenerate -m "..."   # after changing app/db/models.py
 ```
 app/
   main.py           app setup, routers, error handlers, demo seed on startup
-  config.py         settings from environment / .env
-  deps.py           admin API-key check, storage dependency (one DB session per request)
-  errors.py         domain errors -> JSON {"error": {code, message, details}}
+  config.py         settings from environment / .env (database, JWT secret and expiry)
+  security.py       password hashing (Argon2id) and JWT create/decode
+  deps.py           storage dependency (one DB session per request), get_current_user, require_admin
+  errors.py         domain errors -> JSON {"error": {code, message, details}} (401, 403, 404, 409, 422)
+  create_admin.py   create or promote an administrator (python -m app.create_admin)
   enums.py          positions, tournament/match statuses, event types
   schemas/          Pydantic request/response models (validation)
-  services/         business logic (all rules live here)
+  services/         business logic (all rules live here; auth.py, users.py, permissions.py for accounts)
   db/               SQLAlchemy base, models (tables + relationships), engine and session
   repositories/     Store/Table interface and its SQLAlchemy implementation
-  routers/          thin HTTP handlers grouped by resource
+  routers/          thin HTTP handlers grouped by resource (auth.py, users.py, faculties.py, teams.py, ...)
   importers/        Telegram channel parser (sfa_parser.py) and database import (sfa_import.py)
   static/           the website: index.html, app.css, app.js (served at /)
   seed.py           demo data, created through the services (python -m app.seed)
@@ -93,7 +150,7 @@ alembic/            migration environment and versions
 data/               Telegram channel export used for the import
 scripts/dev_db.sh   PostgreSQL without Docker (macOS)
 docker-compose.yml  PostgreSQL for development and tests
-tests/              end-to-end API tests against PostgreSQL
+tests/              end-to-end API tests against PostgreSQL (test_auth.py: registration, login, roles, ownership)
 ```
 
 Routers only parse the request and call a service. Services hold every business rule and talk to
@@ -128,6 +185,7 @@ form, top scorers), match (score, timeline, head-to-head), team and player pages
 ## Data model
 
 ```
+User 1──* Team                          (the team's manager; optional)
 Faculty 1──* Team 1──* Player          (faculty is optional)
 Tournament *──* Team        (Enrollment)
 Tournament 1──* Match       (home team, away team)
@@ -170,15 +228,25 @@ Match 1──* MatchEvent       (goal, own goal, yellow card, red card; scorer, 
 | Code | When |
 |------|------|
 | 200 / 201 / 204 | success (read or update / created / deleted) |
-| 401 | missing or wrong `X-API-Key` on a write endpoint |
+| 401 | not logged in: missing, invalid or expired token, or wrong username/password (`WWW-Authenticate: Bearer`) |
+| 403 | logged in but not allowed: not an admin, not the team's manager, or the account is blocked |
 | 404 | resource does not exist |
 | 409 | conflicting operation (duplicate, wrong status, has dependent data, DB constraint) |
 | 422 | invalid input or a broken business rule |
 
 ## Try it in Swagger
 
-1. `GET /tournaments/1/standings` — league table from seed data.
-2. `POST /matches/5/start`, then `POST /matches/5/events` with `{"type": "goal", "minute": 10, "player_id": 7}` — score updates.
-3. Same endpoint with `player_id: 10` → 422 (player isn't in this match).
-4. `POST /matches/5/finish`, then try another event → 409 (match is locked).
-5. `POST /teams/1/players` with jersey 10 → 409 (number taken).
+With the demo data (`python -m app.seed`):
+
+1. `GET /tournaments/1/standings` — public, no login needed.
+2. `POST /teams/1/players` without logging in → 401.
+3. `POST /auth/register` with `{"email": "aibek@sdu.edu.kz", "username": "aibek", "password": "Football2026"}` → 201;
+   again → 409.
+4. **Authorize** as `aibek`. `GET /auth/me` → your account. `POST /teams` `{"name": "Aibek United"}` → 201, you are its
+   `owner_id`. `POST /teams/{id}/players` on your team → 201; on team 1 → 403 (not your team).
+5. `POST /faculties` or `POST /matches/5/start` as `aibek` → 403 (admins only).
+6. **Logout**, **Authorize** as `admin`. `POST /matches/5/start`, then `POST /matches/5/events` with
+   `{"type": "goal", "minute": 10, "player_id": 7}` — score updates.
+7. Same endpoint with `player_id: 10` → 422 (player isn't in this match).
+8. `POST /matches/5/finish`, then try another event → 409 (match is locked).
+9. `PATCH /users/{aibek's id}` `{"is_active": false}` → aibek's token now gets 403 and login is refused.

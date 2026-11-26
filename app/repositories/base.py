@@ -22,6 +22,7 @@ class Table(Protocol[T]):
 class Store(Protocol):
     session: Any  # the SQLAlchemy session, used for queries that need joins or aggregates
 
+    users: Table
     faculties: Table
     teams: Table
     players: Table

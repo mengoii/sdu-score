@@ -1,5 +1,6 @@
 """Database tables for SDU Score.
 
+User 1──* Team  (the user who manages the team; optional)
 Faculty 1──* Team 1──* Player
 Tournament *──* Team  through Enrollment
 Tournament 1──* Match, Team 1──* Match (as home and as away team)
@@ -20,16 +21,40 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
-from app.enums import EventType, MatchStatus, Position, TournamentStatus
+from app.enums import EventType, MatchStatus, Position, TournamentStatus, UserRole
 
 
 def pg_enum(enum_cls: type[StrEnum], name: str) -> Enum:
     """Store the enum *values* ("goal", "GK", ...) rather than Python member names."""
     return Enum(enum_cls, name=name, values_callable=lambda e: [m.value for m in e], validate_strings=True)
+
+
+class User(Base):
+    """An account. Passwords are stored only as Argon2 hashes (see app/security.py)."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("email = lower(email)", name="email_lowercase"),
+        CheckConstraint("username = lower(username)", name="username_lowercase"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    username: Mapped[str] = mapped_column(String(30), unique=True)
+    full_name: Mapped[str | None] = mapped_column(String(100))
+    hashed_password: Mapped[str] = mapped_column(String(255))
+    role: Mapped[UserRole] = mapped_column(
+        pg_enum(UserRole, "user_role"), default=UserRole.USER, server_default=UserRole.USER.value
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    teams: Mapped[list["Team"]] = relationship(back_populates="owner", order_by="Team.name")
 
 
 class Faculty(Base):
@@ -49,8 +74,10 @@ class Team(Base):
     name: Mapped[str] = mapped_column(String(60), unique=True)
     faculty_id: Mapped[int | None] = mapped_column(ForeignKey("faculties.id", ondelete="RESTRICT"), index=True)
     coach_name: Mapped[str | None] = mapped_column(String(60))
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
 
     faculty: Mapped[Faculty | None] = relationship(back_populates="teams")
+    owner: Mapped[User | None] = relationship(back_populates="teams")
     players: Mapped[list["Player"]] = relationship(
         back_populates="team", cascade="all, delete-orphan", passive_deletes=True, order_by="Player.jersey_number"
     )

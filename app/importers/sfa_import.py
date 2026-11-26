@@ -59,7 +59,8 @@ def _split_name(full: str) -> tuple[str, str]:
 
 
 def reset(session) -> None:
-    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
+    """Delete all football data. User accounts are kept."""
+    tables = ", ".join(t.name for t in Base.metadata.sorted_tables if t.name != "users")
     session.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 

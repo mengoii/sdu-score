@@ -14,9 +14,19 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
 from app.repositories.sql import SqlStore
+from app.security import create_access_token
 from app.seed import seed
 
-ADMIN = {"X-API-Key": "sdu-admin-key"}
+
+def bearer(user_id: int, role: str = "user") -> dict:
+    """Authorization header for a seeded user (the seed always creates users 1-3)."""
+    return {"Authorization": f"Bearer {create_access_token(user_id, role)}"}
+
+
+ADMIN = bearer(1, "admin")  # admin
+AIDAR = bearer(2)  # manages team 1 (ENS Eagles)
+DANA = bearer(3)  # manages team 2 (SBS Bulls)
+
 TEST_DATABASE_URL = settings.test_database_url  # from the environment or .env
 
 

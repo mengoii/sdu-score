@@ -8,7 +8,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.db.session import engine
 from app.errors import register_exception_handlers
-from app.routers import faculties, matches, players, stats, teams, tournaments
+from app.routers import auth, faculties, matches, players, stats, teams, tournaments, users
 
 
 DESCRIPTION = """
@@ -16,15 +16,21 @@ Backend for **SDU Score**, the site that follows SDU's inter-faculty football to
 teams and rosters, fixtures, live goals and cards, league tables and top scorers.
 
 * Data is stored in PostgreSQL (`DATABASE_URL`); the schema is managed with Alembic.
-* Read endpoints are public.
-* Write endpoints need the admin key: click **Authorize** and enter the `X-API-Key`
-  (default `sdu-admin-key`, set `ADMIN_API_KEY` to change it).
+* **Read endpoints are public.** Everything that changes data needs a JWT access token.
+* Get a token: `POST /auth/register`, then `POST /auth/login` - or click **Authorize** and log in
+  with your username (or email) and password.
+
+| Role | Can do |
+|------|--------|
+| anyone | read all tournaments, matches, teams, players and statistics |
+| `user` (team manager) | create teams; edit, delete, manage the roster of and enroll/withdraw **only the teams they own** |
+| `admin` (organiser) | everything: faculties, tournaments, fixtures, live results, any team, user accounts |
 """
 
-app = FastAPI(title=settings.app_name, version="1.0.0", description=DESCRIPTION)
+app = FastAPI(title=settings.app_name, version="1.1.0", description=DESCRIPTION)
 register_exception_handlers(app)
 
-for module in (faculties, teams, players, tournaments, matches, stats):
+for module in (auth, users, faculties, teams, players, tournaments, matches, stats):
     app.include_router(module.router)
 
 
