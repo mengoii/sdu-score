@@ -237,7 +237,11 @@ The website and the API are one service on one domain, so the browser calls the 
    - `alembic upgrade head` — creates/updates the tables;
    - `python -m app.bootstrap` — on an empty database imports the real match history and creates the admin;
    - `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
-3. Every `git push` to `main` redeploys automatically. `GET /health` must return `{"database": "ok"}`.
+3. To publish new code: `git push` to `main`, then in the Render dashboard open **sdu-score →
+   Manual Deploy → Deploy latest commit**. (Our Render account isn't linked to GitHub, so pushes don't
+   trigger a deploy by themselves; linking GitHub in Render's account settings would turn on auto-deploy.)
+4. Check it: `GET /health` must return `{"status": "ok", "database": "ok"}`; the deploy log shows the
+   migrations, the bootstrap lines and `Your service is live`.
 
 | Environment variable | Value on Render | Purpose |
 |----------------------|-----------------|---------|
@@ -278,6 +282,7 @@ Problems found while integrating and how they were fixed:
 | A permission test expected 403 but got 422 | Pydantic validates the body before the endpoint checks permissions (`coach_name` was 1 letter) | valid test data, so the test really checks authorization |
 | Render's `DATABASE_URL` would fail with "No module named psycopg2" | hosting gives `postgresql://`, SQLAlchemy's default driver is psycopg2, we install psycopg 3 | URL rewritten in `app/config.py`, covered by `tests/test_deploy.py` |
 | Render log after the first deploy: `"HEAD / HTTP/1.1" 405 Method Not Allowed` | Render probes the site with `HEAD /`, but `/` only accepted `GET` | `/` accepts `GET` and `HEAD`, covered by a test |
+| After the next push the live site still answered `HEAD /` with 405 | Render's event list showed no new deploy: the account isn't linked to GitHub, so no push notification reaches Render | redeploy with **Manual Deploy → Deploy latest commit**; documented in the deploy steps |
 
 **AI use.** We used an AI coding assistant (Claude Code) to review the code against each assignment, suggest an
 implementation, write tests, and explain errors from logs and screenshots. Every change was read by us, run
