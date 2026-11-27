@@ -61,6 +61,12 @@ def test_bootstrap_without_admin_env_creates_nobody(session_factory, monkeypatch
         assert len(SqlStore(session).users.all()) == before
 
 
+def test_website_answers_head_requests(client):
+    """Render (and uptime monitors) probe the site with HEAD /; it used to get 405 Method Not Allowed."""
+    assert client.head("/").status_code == 200
+    assert client.get("/").headers["cache-control"] == "no-cache"
+
+
 def test_bootstrap_skips_import_when_matches_exist(session_factory, capsys):
     with session_factory() as session:  # the seed already created matches
         bootstrap.import_history(session)
