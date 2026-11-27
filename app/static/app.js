@@ -26,7 +26,9 @@ const isAdmin = () => currentUser?.role === "admin";
 const canManageTeam = (team) => !!currentUser && (isAdmin() || team.owner_id === currentUser.id);
 
 // ------------------------------------------------------------------ helpers
-const STATUS_TEXT = { 401: "Нужно войти", 403: "Нет доступа", 404: "Не найдено", 409: "Конфликт", 422: "Ошибка в данных" };
+const STATUS_TEXT = { 400: "Нарушено правило", 401: "Нужно войти", 403: "Нет доступа", 404: "Не найдено", 409: "Конфликт",
+  422: "Ошибка в данных", 500: "Ошибка сервера", 502: "Сервер недоступен", 503: "Сервер недоступен" };
+const OFFLINE_TEXT = "Нет связи с сервером. Бесплатный хостинг «засыпает» без посетителей — подождите минуту и обновите страницу.";
 const FIELD_RU = { email: "Email", username: "Логин", password: "Пароль", full_name: "Имя", name: "Название",
   first_name: "Имя", last_name: "Фамилия", jersey_number: "Номер", coach_name: "Тренер", role: "Роль" };
 
@@ -49,7 +51,9 @@ async function api(path, { method = "GET", json, form } = {}) {
   let body;
   if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
   if (form) body = new URLSearchParams(form);
-  const res = await fetch(path, { method, headers, body });
+  let res;
+  try { res = await fetch(path, { method, headers, body }); }
+  catch (_) { throw new Error(OFFLINE_TEXT); }  // network error: offline, or the server is still starting
   if (res.status === 204) return null;
   let data = null;
   try { data = await res.json(); } catch (_) { /* empty body */ }
@@ -111,7 +115,14 @@ function winner(m) {
   return "draw";
 }
 const STATUS_RU = { scheduled: "Запланирован", live: "LIVE", finished: "Завершён", cancelled: "Отменён",
-  upcoming: "Скоро", ongoing: "Идёт" };
+  upcoming: "Приём заявок", ongoing: "Идёт" };
+const pad2 = (n) => String(n).padStart(2, "0");
+/** "15:30" for a kickoff with a time, "" for date-only history (stored at midnight). */
+const fmtTime = (iso) => { const d = new Date(iso); return d.getHours() || d.getMinutes() ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}` : ""; };
+/** Kickoffs are stored without a time zone; datetime-local inputs use the same "YYYY-MM-DDTHH:MM" form. */
+const toKickoff = (value) => (value && value.length === 16 ? `${value}:00` : value);
+const sideName = (t) => (t.name.includes("Cup") ? "SDU Cup" : t.name.includes("League") ? "SDU League" : t.name);
+function refreshTournaments() { delete cache["/tournaments"]; renderSidebar(); }
 
 function card(title, body, extra = "") {
   return `<section class="card"><div class="card-head">${title}${extra ? `<small>${extra}</small>` : ""}</div>${body}</section>`;
@@ -225,17 +236,137 @@ function short(t) {
 
 async function pageTournaments() {
   const tournaments = await cached("/tournaments");
-  view.innerHTML = card("Все турниры", tournaments.map((t) => html`<a class="list-row" href="#/tournament/${t.id}">
+  const list = card("Все турниры", tournaments.map((t) => html`<a class="list-row" href="#/tournament/${t.id}">
       ${badge(short(t))}<div class="grow"><b>${esc(t.name)}</b> <span class="muted">${esc(t.season)}</span>
       <div class="muted">${fmtDay(t.start_date)} — ${fmtDay(t.end_date)}</div></div>
-      <span class="pill ${t.status === "finished" ? "ok" : ""}">${STATUS_RU[t.status]}</span></a>`).join(""));
+      <span class="pill ${t.status === "finished" ? "ok" : ""}">${STATUS_RU[t.status]}</span></a>`).join("") || empty("Турниров пока нет"),
+    `${tournaments.length}`);
+  if (!isAdmin()) { view.innerHTML = list; return; }
+  const today = new Date().toISOString().slice(0, 10);
+  view.innerHTML = html`<div class="grid-2"><div>${list}</div><div>
+    ${card("Новый турнир", html`<form class="form" id="tournament-form">
+      <label>Название<input name="name" required minlength="3" maxlength="100" placeholder="SDU Football Cup"></label>
+      <div class="row">
+        <label>Сезон<input name="season" required pattern="[0-9]{4}(/[0-9]{4})?" placeholder="2026/2027" title="Например 2026 или 2026/2027"></label>
+        <label>Макс. команд<input name="max_teams" type="number" min="2" max="64" value="8"></label>
+      </div>
+      <div class="row">
+        <label>Начало<input name="start_date" type="date" required value="${today}"></label>
+        <label>Конец<input name="end_date" type="date" required></label>
+      </div>
+      <div class="alert" hidden></div>
+      <button class="btn primary" type="submit">Создать турнир</button>
+      <div class="hint">Дальше: заявите команды, начните турнир и назначайте матчи на вкладке «Управление».</div>
+    </form>`)}</div></div>`;
+  onSubmit(view.querySelector("#tournament-form"), async (data) => {
+    const body = compact(data);
+    if (body.max_teams) body.max_teams = Number(body.max_teams);
+    const t = await api("/tournaments", { method: "POST", json: body });
+    refreshTournaments();
+    location.hash = `#/tournament/${t.id}/manage`;
+  });
+}
+
+// ------------------------------------------------------------------ admin: running a tournament
+function tournamentAdmin(t, enrolled, allTeams) {
+  const enrolledIds = new Set(enrolled.map((x) => x.id));
+  const open = t.status === "upcoming";
+  const next = { upcoming: ["start", "Начать турнир"], ongoing: ["finish", "Завершить турнир"] }[t.status];
+  const hint = {
+    upcoming: "Идёт приём заявок. Начните турнир, когда заявлено хотя бы 2 команды — после этого состав участников закрывается.",
+    ongoing: "Турнир идёт: назначайте матчи и ведите их в live. Завершить можно, когда не осталось запланированных матчей.",
+    finished: "Турнир завершён, изменения закрыты.",
+  }[t.status];
+  const statusCard = card("Статус турнира", html`
+    <div class="pad"><span class="pill ${t.status === "finished" ? "ok" : ""}">${STATUS_RU[t.status]}</span>
+      · команд ${enrolled.length} из ${t.max_teams} · матчей ${t.match_count}<div class="hint">${hint}</div></div>
+    <div class="actions-bar">${next ? `<button class="btn primary" data-t-action="${next[0]}">${next[1]}</button>` : ""}
+      <button class="btn danger" data-t-action="delete">Удалить турнир</button></div>
+    <div class="alert alert-box" id="t-alert" hidden></div>`);
+
+  const rows = enrolled.map((x) => html`<div class="list-row">${badge(x.name)}<div class="grow"><a href="#/team/${x.id}">${esc(x.name)}</a></div>
+      ${open ? `<button class="btn small danger" data-withdraw="${x.id}">Снять</button>` : ""}</div>`).join("");
+  const options = allTeams.filter((x) => !enrolledIds.has(x.id)).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
+  const teamsCard = card("Участники", (rows || empty("Пока никто не заявлен")) + (open ? html`
+    <form class="form" id="enroll-form">
+      <label>Заявить команду<select name="team_id" required><option value="">— выберите команду —</option>${options}</select></label>
+      <div class="alert" hidden></div>
+      <button class="btn" type="submit">Заявить</button>
+    </form>` : ""), `${enrolled.length}/${t.max_teams}`);
+
+  const teamOptions = enrolled.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
+  const scheduleCard = t.status === "finished" ? "" : card("Назначить матч", enrolled.length < 2 ? empty("Сначала заявите хотя бы 2 команды") : html`
+    <form class="form" id="match-form">
+      <div class="row">
+        <label>Хозяева<select name="home_team_id" required><option value="">—</option>${teamOptions}</select></label>
+        <label>Гости<select name="away_team_id" required><option value="">—</option>${teamOptions}</select></label>
+      </div>
+      <div class="row">
+        <label>Начало<input name="kickoff" type="datetime-local" required min="${t.start_date}T00:00" max="${t.end_date}T23:59"></label>
+        <label>Стадион<input name="venue" value="SDU Arena" minlength="2" maxlength="100"></label>
+      </div>
+      <div class="row">
+        <label>Тур / стадия<input name="stage" maxlength="40" placeholder="Tour 1, Semi-final, Final"></label>
+        <label>Группа <span class="hint">(необязательно)</span><input name="group_name" maxlength="10" pattern="[A-Za-z0-9]{1,10}" placeholder="A"></label>
+      </div>
+      <div class="alert" hidden></div>
+      <button class="btn primary" type="submit">Назначить матч</button>
+      <div class="hint">Дата — в пределах турнира (${fmtDay(t.start_date)} — ${fmtDay(t.end_date)}); у одной команды матчи минимум через 2 часа.</div>
+    </form>`);
+  return `<div class="grid-2"><div>${statusCard}${scheduleCard}</div><div>${teamsCard}</div></div>`;
+}
+
+function wireTournamentAdmin(t) {
+  const alertBox = view.querySelector("#t-alert");
+  const reload = () => pageTournament(t.id, "manage");
+  view.querySelectorAll("[data-t-action]").forEach((b) => b.onclick = async () => {
+    const action = b.dataset.tAction;
+    if (action === "delete" && !confirm(`Удалить турнир «${t.name} ${t.season}»?`)) return;
+    if (action === "finish" && !confirm("Завершить турнир? После этого матчи назначать нельзя.")) return;
+    b.disabled = true;
+    try {
+      if (action === "delete") {
+        await api(`/tournaments/${t.id}`, { method: "DELETE" });
+        refreshTournaments();
+        location.hash = "#/tournaments";
+        return;
+      }
+      await api(`/tournaments/${t.id}/${action}`, { method: "POST" });
+      refreshTournaments();
+      await reload();
+    } catch (err) { showAlert(alertBox, err.message); b.disabled = false; }
+  });
+  view.querySelectorAll("[data-withdraw]").forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/tournaments/${t.id}/teams/${b.dataset.withdraw}`, { method: "DELETE" }); await reload(); }
+    catch (err) { showAlert(alertBox, err.message); b.disabled = false; }
+  });
+  const enrollForm = view.querySelector("#enroll-form");
+  if (enrollForm) onSubmit(enrollForm, async ({ team_id }) => {
+    await api(`/tournaments/${t.id}/teams`, { method: "POST", json: { team_id: Number(team_id) } });
+    await reload();
+  });
+  const matchForm = view.querySelector("#match-form");
+  if (matchForm) onSubmit(matchForm, async (data) => {
+    const body = compact(data);
+    body.home_team_id = Number(body.home_team_id);
+    body.away_team_id = Number(body.away_team_id);
+    body.kickoff = toKickoff(body.kickoff);
+    const m = await api(`/tournaments/${t.id}/matches`, { method: "POST", json: body });
+    location.hash = `#/match/${m.id}`;
+  });
 }
 
 async function pageTournament(id, tab = "matches") {
   const [t, matches] = await Promise.all([api(`/tournaments/${id}`), api(`/tournaments/${id}/matches`)]);
   const tabs = [["matches", "Матчи"], ["table", "Таблица"], ["scorers", "Бомбардиры"]];
+  if (isAdmin()) tabs.push(["manage", "Управление"]);
+  else if (tab === "manage") tab = "matches";
   let body = "";
-  if (tab === "matches") {
+  if (tab === "manage") {
+    const [enrolled, allTeams] = await Promise.all([api(`/tournaments/${id}/teams`), cached("/teams")]);
+    body = tournamentAdmin(t, enrolled, allTeams);
+  } else if (tab === "matches") {
     const stages = t.stages.length ? t.stages : [null];
     const params = new URLSearchParams(location.hash.split("?")[1] || "");
     const current = params.get("stage") || "";
@@ -271,12 +402,18 @@ async function pageTournament(id, tab = "matches") {
   view.querySelectorAll("[data-stage]").forEach((b) => b.onclick = () => {
     location.hash = `#/tournament/${id}/matches` + (b.dataset.stage ? `?stage=${encodeURIComponent(b.dataset.stage)}` : "");
   });
+  if (tab === "manage") wireTournamentAdmin(t);
   markSidebar(id);
 }
 
 async function pageMatch(id) {
   const m = await api(`/matches/${id}`);
   const tournament = (await cached("/tournaments")).find((t) => t.id === m.tournament_id);
+  const admin = isAdmin();
+  const editingEvents = admin && m.status === "live";
+  const [homePlayers, awayPlayers] = editingEvents
+    ? await Promise.all([api(`/teams/${m.home_team_id}/players`), api(`/teams/${m.away_team_id}/players`)])
+    : [[], []];
   const w = winner(m);
   const events = [...m.events].sort((a, b) => (a.minute ?? 999) - (b.minute ?? 999) || a.id - b.id);
   let h = 0, a = 0, halfShown = false;
@@ -295,9 +432,10 @@ async function pageMatch(id) {
     const who = `<span class="who">${playerSide === "home" ? `<span>${playerLink(e.player_id, e.player_name)}${og}${assist}</span><span class="icon">${icon}</span>` : `<span class="icon">${icon}</span><span>${playerLink(e.player_id, e.player_name)}${og}${assist}</span>`}</span>`;
     let half = "";
     if (!halfShown && e.minute && e.minute > 20) { half = `<div class="ht">Перерыв</div>`; halfShown = true; }  // 2 × 20 min
+    const remove = editingEvents && !e.is_auto ? `<button class="btn small ghost danger" data-del-event="${e.id}" title="Удалить событие">✕</button>` : "";
     return html`${half}<div class="ev">
       <div class="home">${playerSide === "home" ? who : ""}</div>
-      <div class="min">${e.minute ? `${e.minute}'` : "—"}${extra ? `<div>${extra}</div>` : ""}</div>
+      <div class="min">${e.minute ? `${e.minute}'` : "—"}${extra ? `<div>${extra}</div>` : ""}${remove}</div>
       <div class="away">${playerSide === "away" ? who : ""}</div></div>`;
   }).join("");
   const h2h = (await api(`/matches?team_id=${m.home_team_id}&limit=1000&newest_first=true`))
@@ -306,7 +444,7 @@ async function pageMatch(id) {
   view.innerHTML = html`
     <section class="card">
       <div class="card-head"><a href="#/tournament/${m.tournament_id}">${esc(tournament ? `${tournament.name} ${tournament.season}` : "Турнир")}</a>
-        <small>${esc(matchLabel(m))} · ${fmtDay(m.kickoff)}</small></div>
+        <small>${esc(matchLabel(m))} · ${fmtDay(m.kickoff)}${fmtTime(m.kickoff) ? `, ${fmtTime(m.kickoff)}` : ""} · ${esc(m.venue)}</small></div>
       <div class="scoreboard">
         <a class="side" href="#/team/${m.home_team_id}">${badge(m.home_team_name, "xl")}${esc(m.home_team_name)}</a>
         <div><div class="big">${m.status === "scheduled" ? "– : –" : `${m.home_score} : ${m.away_score}`}</div>
@@ -314,11 +452,109 @@ async function pageMatch(id) {
         <a class="side" href="#/team/${m.away_team_id}">${badge(m.away_team_name, "xl")}${esc(m.away_team_name)}</a>
       </div>
     </section>
+    ${admin ? matchAdminCard(m, homePlayers, awayPlayers) : ""}
     <div class="grid-2">
       <div>${card("События матча", events.length ? `<div class="timeline">${rows}</div>` : empty("Событий нет"))}</div>
       <div>${card("Личные встречи", h2h.length ? h2h.slice(0, 10).map((x) => matchRow(x, { showDate: true })).join("") : empty("Раньше не встречались"))}</div>
     </div>`;
+  if (admin) wireMatchAdmin(m);
   markSidebar(m.tournament_id);
+  clearTimeout(liveTimer);
+  if (m.status === "live" && !admin) {  // visitors see new goals and cards without reloading
+    liveTimer = setTimeout(() => { if (location.hash === `#/match/${id}`) pageMatch(id).catch(() => {}); }, 20000);
+  }
+}
+
+// ------------------------------------------------------------------ admin: running a match live
+let liveTimer;
+let lastMinute = "";
+const EVENT_TYPES = [["goal", "⚽ Гол"], ["own_goal", "⚽ Автогол"], ["yellow_card", "🟨 Жёлтая карточка"], ["red_card", "🟥 Красная карточка"]];
+
+function matchAdminCard(m, homePlayers, awayPlayers) {
+  const alertBox = `<div class="alert alert-box" id="m-alert" hidden></div>`;
+  let body;
+  if (m.status === "scheduled") {
+    body = html`<div class="pad muted">Матч запланирован. Нажмите «Начать матч» в день игры — после этого можно вносить голы и карточки.
+        Турнир должен быть в статусе «Идёт».</div>
+      <div class="actions-bar">
+        <button class="btn primary" data-m-action="start">▶ Начать матч</button>
+        <button class="btn" data-m-action="cancel">Отменить матч</button>
+        <button class="btn danger" data-m-action="delete">Удалить</button>
+      </div>${alertBox}
+      <div class="card-sub">Перенести матч</div>
+      <form class="form" id="reschedule-form">
+        <div class="row">
+          <label>Начало<input name="kickoff" type="datetime-local" required value="${m.kickoff.slice(0, 16)}"></label>
+          <label>Стадион<input name="venue" value="${esc(m.venue)}" minlength="2" maxlength="100"></label>
+        </div>
+        <div class="alert" hidden></div>
+        <button class="btn" type="submit">Сохранить</button>
+      </form>`;
+  } else if (m.status === "live") {
+    const option = (p) => `<option value="${p.id}">${p.jersey_number ? `#${p.jersey_number} ` : ""}${esc(p.full_name)}</option>`;
+    const players = html`<optgroup label="${esc(m.home_team_name)}">${homePlayers.map(option).join("")}</optgroup>
+      <optgroup label="${esc(m.away_team_name)}">${awayPlayers.map(option).join("")}</optgroup>`;
+    const noRoster = !homePlayers.length || !awayPlayers.length
+      ? `<div class="hint">У одной из команд пустой состав — добавьте игроков на странице команды.</div>` : "";
+    body = html`<form class="form" id="event-form">
+        <div class="row">
+          <label>Событие<select name="type">${EVENT_TYPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+          <label>Минута<input name="minute" type="number" min="1" max="130" required value="${esc(lastMinute)}"></label>
+        </div>
+        <label>Игрок<select name="player_id" required><option value="">— выберите игрока —</option>${players}</select></label>
+        <label>Ассист <span class="hint">(только для гола)</span><select name="assist_player_id"><option value="">— нет —</option>${players}</select></label>
+        ${noRoster}
+        <div class="alert" hidden></div>
+        <button class="btn primary" type="submit">Добавить событие</button>
+        <div class="hint">Счёт считается по голам автоматически. Вторая жёлтая сама даёт красную. Ошибочное событие удаляется кнопкой ✕ в ленте.</div>
+      </form>
+      <div class="actions-bar"><button class="btn primary" data-m-action="finish">⏹ Финальный свисток</button></div>${alertBox}`;
+  } else {
+    body = `<div class="pad muted">Матч ${m.status === "finished" ? "завершён" : "отменён"} — изменения закрыты.</div>`;
+  }
+  return card(`Управление матчем <span class="pill ${m.status === "live" ? "live" : ""}">${STATUS_RU[m.status]}</span>`, body, "администратор");
+}
+
+function wireMatchAdmin(m) {
+  const alertBox = view.querySelector("#m-alert");
+  const reload = () => pageMatch(m.id);
+  const confirmText = { delete: "Удалить матч?", cancel: "Отменить матч?", finish: "Завершить матч? После этого счёт изменить нельзя." };
+  view.querySelectorAll("[data-m-action]").forEach((b) => b.onclick = async () => {
+    const action = b.dataset.mAction;
+    if (confirmText[action] && !confirm(confirmText[action])) return;
+    b.disabled = true;
+    try {
+      if (action === "delete") {
+        await api(`/matches/${m.id}`, { method: "DELETE" });
+        location.hash = `#/tournament/${m.tournament_id}/manage`;
+        return;
+      }
+      await api(`/matches/${m.id}/${action}`, { method: "POST" });
+      lastMinute = "";
+      await reload();
+    } catch (err) { showAlert(alertBox, err.message); b.disabled = false; }
+  });
+  const eventForm = view.querySelector("#event-form");
+  if (eventForm) onSubmit(eventForm, async (data) => {
+    const body = compact(data);
+    for (const key of ["minute", "player_id", "assist_player_id"]) if (body[key]) body[key] = Number(body[key]);
+    await api(`/matches/${m.id}/events`, { method: "POST", json: body });
+    lastMinute = String(body.minute);
+    await reload();
+  });
+  const rescheduleForm = view.querySelector("#reschedule-form");
+  if (rescheduleForm) onSubmit(rescheduleForm, async (data) => {
+    const body = compact(data);
+    body.kickoff = toKickoff(body.kickoff);
+    await api(`/matches/${m.id}`, { method: "PATCH", json: body });
+    await reload();
+  });
+  view.querySelectorAll("[data-del-event]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Удалить это событие?")) return;
+    b.disabled = true;
+    try { await api(`/matches/${m.id}/events/${b.dataset.delEvent}`, { method: "DELETE" }); await reload(); }
+    catch (err) { showAlert(view.querySelector("#event-form .alert"), err.message); b.disabled = false; }
+  });
 }
 
 async function pageTeam(id) {
@@ -338,7 +574,7 @@ async function pageTeam(id) {
         ["Забито", stats.goals_for], ["Пропущено", stats.goals_against], ["Сухие", stats.clean_sheets],
         ["Жёлтые", stats.yellow_cards], ["Красные", stats.red_cards]]
         .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`)}
-    ${teamManageCard(team, users)}
+    ${teamManageCard(team, users, tournaments)}
     <div class="grid-2">
       <div>${card("Матчи", recent.length ? recent.slice(0, 40).map((m) => matchRow(m, { showDate: true })).join("") : empty("Матчей нет"), `${matches.length}`)}</div>
       <div>
@@ -483,9 +719,11 @@ async function pageAccount() {
           </div><div class="pad muted">${rights}</div>`)}
       </div>
     </div>
-    ${admin ? usersCard(me, users) : ""}`;
+    ${admin ? usersCard(me, users) : ""}
+    ${admin ? facultiesCard(faculties) : ""}`;
 
   view.querySelector("#logout-btn").onclick = logout;
+  if (admin) wireFaculties();
   const teamForm = view.querySelector("#team-form");
   if (teamForm) onSubmit(teamForm, async (data) => {
     const body = compact(data);
@@ -530,6 +768,32 @@ function wireUserActions() {
   });
 }
 
+function facultiesCard(faculties) {
+  const rows = faculties.map((f) => html`<div class="list-row">${badge(f.code)}
+      <div class="grow"><b>${esc(f.code)}</b> <span class="muted">${esc(f.name)}</span></div>
+      <button class="btn small danger" data-del-faculty="${f.id}">Удалить</button></div>`).join("");
+  return card("Факультеты (администратор)", (rows || empty("Факультетов пока нет")) + html`
+    <form class="form" id="faculty-form">
+      <div class="row">
+        <label>Название<input name="name" required minlength="2" maxlength="100" placeholder="Engineering and Natural Sciences"></label>
+        <label>Код<input name="code" required pattern="[A-Za-z]{2,10}" placeholder="ENS" title="2–10 латинских букв"></label>
+      </div>
+      <div class="alert" hidden></div>
+      <button class="btn" type="submit">Добавить факультет</button>
+    </form>`, `${faculties.length}`);
+}
+function wireFaculties() {
+  const form = view.querySelector("#faculty-form");
+  const reload = () => { delete cache["/faculties"]; return pageAccount(); };
+  onSubmit(form, async (data) => { await api("/faculties", { method: "POST", json: data }); await reload(); });
+  view.querySelectorAll("[data-del-faculty]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Удалить факультет?")) return;
+    b.disabled = true;
+    try { await api(`/faculties/${b.dataset.delFaculty}`, { method: "DELETE" }); await reload(); }
+    catch (err) { showAlert(form.querySelector(".alert"), err.message); b.disabled = false; }
+  });
+}
+
 function logout() {
   clearSession();
   location.hash = "#/";
@@ -538,8 +802,30 @@ function logout() {
 // ------------------------------------------------------------------ accounts: managing a team (owner or admin)
 const POSITIONS = [["GK", "Вратарь"], ["DF", "Защитник"], ["MF", "Полузащитник"], ["FW", "Нападающий"]];
 
-function teamManageCard(team, users = []) {
+function teamManageCard(team, users = [], tournaments = []) {
   if (!canManageTeam(team)) return "";
+  const open = tournaments.filter((t) => t.status === "upcoming");
+  const entries = open.length ? open.map((t) => {
+    const entered = team.tournament_ids.includes(t.id);
+    return html`<div class="list-row">${badge(short(t))}
+      <div class="grow"><a href="#/tournament/${t.id}">${esc(t.name)} ${esc(t.season)}</a>
+        <div class="muted">${entered ? "Команда заявлена" : `Приём заявок до старта · ${fmtDay(t.start_date)}`}</div></div>
+      <button class="btn small ${entered ? "danger" : "primary"}" data-entry="${t.id}" data-entered="${entered}">
+        ${entered ? "Отозвать заявку" : "Подать заявку"}</button></div>`;
+  }).join("") : empty("Сейчас нет турниров с открытой регистрацией");
+  const details = html`
+    <div class="card-sub">Данные команды</div>
+    <form class="form" id="team-edit-form">
+      <div class="row">
+        <label>Название<input name="name" required minlength="2" maxlength="60" value="${esc(team.name)}"></label>
+        <label>Тренер<input name="coach_name" minlength="2" maxlength="60" value="${esc(team.coach_name || "")}"></label>
+      </div>
+      <div class="alert" hidden></div>
+      <button class="btn" type="submit">Сохранить</button>
+    </form>
+    <div class="card-sub">Заявки на турниры</div>
+    ${entries}
+    <div class="alert alert-box" id="entry-alert" hidden></div>`;
   const adminTools = isAdmin() ? html`
     <div class="card-sub">Администратор</div>
     <form class="form" id="owner-form">
@@ -570,6 +856,7 @@ function teamManageCard(team, users = []) {
     </form>
     <div class="card-sub">Состав</div>
     ${roster}
+    ${details}
     ${adminTools}`, `${team.players.length} игроков`);
 }
 
@@ -581,6 +868,20 @@ function wireTeamManage(team) {
     if (body.jersey_number) body.jersey_number = Number(body.jersey_number);
     await api(`/teams/${team.id}/players`, { method: "POST", json: body });
     await pageTeam(team.id);
+  });
+  onSubmit(view.querySelector("#team-edit-form"), async (data) => {
+    await api(`/teams/${team.id}`, { method: "PATCH", json: compact(data) });
+    delete cache["/teams"];
+    await pageTeam(team.id);
+  });
+  view.querySelectorAll("[data-entry]").forEach((b) => b.onclick = async () => {
+    const tid = b.dataset.entry;
+    b.disabled = true;
+    try {
+      if (b.dataset.entered === "true") await api(`/tournaments/${tid}/teams/${team.id}`, { method: "DELETE" });
+      else await api(`/tournaments/${tid}/teams`, { method: "POST", json: { team_id: team.id } });
+      await pageTeam(team.id);
+    } catch (err) { showAlert(view.querySelector("#entry-alert"), err.message); b.disabled = false; }
   });
   const ownerForm = view.querySelector("#owner-form");
   if (ownerForm) {
@@ -633,7 +934,8 @@ async function renderSidebar() {
   const box = document.getElementById("side-tournaments");
   try {
     const tournaments = await cached("/tournaments");
-    box.innerHTML = tournaments.map((t) => `<a href="#/tournament/${t.id}" data-tid="${t.id}"><span>${esc(t.name.includes("Cup") ? "SDU Cup" : "SDU League")}</span><span class="year">${esc(t.season)}</span></a>`).join("");
+    box.innerHTML = tournaments.map((t) => `<a href="#/tournament/${t.id}" data-tid="${t.id}"><span>${esc(sideName(t))}</span><span class="year">${esc(t.season)}</span></a>`).join("")
+      || `<div class="muted pad">Турниров пока нет</div>`;
   } catch (e) {
     box.innerHTML = `<div class="muted pad">${esc(e.message)}</div>`;
   }
@@ -667,7 +969,7 @@ results.addEventListener("click", () => { results.hidden = true; search.value = 
 const routes = [
   [/^#?\/?$/, pageHome],
   [/^#\/tournaments$/, pageTournaments],
-  [/^#\/tournament\/(\d+)(?:\/(matches|table|scorers))?/, pageTournament],
+  [/^#\/tournament\/(\d+)(?:\/(matches|table|scorers|manage))?/, pageTournament],
   [/^#\/match\/(\d+)$/, pageMatch],
   [/^#\/team\/(\d+)$/, pageTeam],
   [/^#\/teams$/, pageTeams],
@@ -677,6 +979,7 @@ const routes = [
   [/^#\/account$/, pageAccount],
 ];
 async function router() {
+  clearTimeout(liveTimer);
   const hash = location.hash || "#/";
   document.querySelectorAll(".topnav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === hash));
   for (const [re, page] of routes) {

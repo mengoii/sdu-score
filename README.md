@@ -9,10 +9,15 @@ SDU Football Association Telegram channel export in `data/sfa_channel.json`.
 
 Built with FastAPI, Pydantic, SQLAlchemy 2, Alembic, PostgreSQL and JWT.
 
+**Live site:** _being deployed on Render — the link will be added here_ · API docs at `/docs`
+(free hosting sleeps after 15 minutes without visitors, so the first page load can take about a minute).
+
 > Each assignment is a tagged commit, so you can open any stage (`git checkout assignment-5`):
 > - `assignment-5` — REST API with in-memory storage
 > - `assignment-6` — PostgreSQL with SQLAlchemy and Alembic, so data survives restarts
-> - `assignment-7` (current) — accounts, JWT login and role/ownership-based access control
+> - `assignment-7` — accounts, JWT login and role/ownership-based access control
+> - `assignment-8` (current) — full-stack website (accounts, team management, tournament admin, live matches)
+>   deployed online with PostgreSQL; see [Deployment](#deployment-assignment-8) and [Debugging](#debugging-and-ai-assisted-development)
 
 ## Run
 
@@ -138,6 +143,7 @@ app/
   deps.py           storage dependency (one DB session per request), get_current_user, require_admin
   errors.py         domain errors -> JSON {"error": {code, message, details}} (401, 403, 404, 409, 422)
   create_admin.py   create or promote an administrator (python -m app.create_admin)
+  bootstrap.py      first start of a deployment: import the history into an empty DB, create the admin from env
   enums.py          positions, tournament/match statuses, event types
   schemas/          Pydantic request/response models (validation)
   services/         business logic (all rules live here; auth.py, users.py, permissions.py for accounts)
@@ -150,8 +156,11 @@ app/
 alembic/            migration environment and versions
 data/               Telegram channel export used for the import
 scripts/dev_db.sh   PostgreSQL without Docker (macOS)
+scripts/start.sh    production start: alembic upgrade head -> bootstrap -> uvicorn on $PORT
+render.yaml         Render Blueprint: web service + PostgreSQL + environment variables
 docker-compose.yml  PostgreSQL for development and tests
-tests/              end-to-end API tests against PostgreSQL (test_auth.py: registration, login, roles, ownership)
+tests/              end-to-end API tests against PostgreSQL (test_auth.py: registration, login, roles, ownership;
+                    test_deploy.py: production settings and the first-start bootstrap)
 ```
 
 Routers only parse the request and call a service. Services hold every business rule and talk to
@@ -189,6 +198,90 @@ Accounts on the website (Assignment 7): **Войти / Регистрация** 
 there is a "Управление командой" card (add / remove players). Administrators also create teams (choosing the
 manager), reassign or delete any team, and get a users table (make admin, block / unblock). The API still checks
 every permission, so the UI only hides what you can't do.
+
+Everything the API offers is now usable from the website (Assignment 8):
+
+| Who | Where | What |
+|-----|-------|------|
+| anyone | all pages | results, tables, top scorers, team/player pages, search; a live match refreshes itself every 20 s |
+| team manager | team page → "Управление командой" | roster (add / remove players), team name and coach, enter / withdraw the team from tournaments that are open for registration |
+| admin | Турниры | create a tournament |
+| admin | tournament → "Управление" tab | start / finish / delete the tournament, enter / withdraw teams, schedule matches |
+| admin | match page → "Управление матчем" | start, cancel, reschedule, delete a match; record goals (with assist), own goals, yellow/red cards; remove a wrong event; final whistle |
+| admin | Аккаунт | create teams and assign managers, users (make admin, block), faculties |
+
+API errors are shown next to the form that caused them, with the status and the server's message
+(e.g. `409 · Конфликт — Tournament is full (8 teams)`, `422 · Ошибка в данных — … has been sent off`).
+An expired token logs you out; if the server can't be reached (e.g. the free host is waking up) the page says so.
+
+## Deployment (Assignment 8)
+
+```
+browser ──HTTPS──▶ Render web service "sdu-score" (FastAPI + uvicorn)
+                     ├─ /            website (app/static: HTML/CSS/JS)
+                     ├─ /auth, /teams, /tournaments, /matches, ...   REST API (JWT)
+                     └─ /docs        Swagger UI
+                          │ DATABASE_URL (internal network)
+                          ▼
+                   Render PostgreSQL "sdu-score-db"
+```
+
+The website and the API are one service on one domain, so the browser calls the API with relative URLs
+(`fetch("/teams")`): no CORS setup, and the JWT goes in the `Authorization: Bearer` header.
+
+**How to deploy** (everything is described in [`render.yaml`](render.yaml)):
+
+1. Render dashboard → **New → Blueprint** → connect GitHub → choose this repository → **Apply**.
+2. Render creates the PostgreSQL database and the web service, builds it (`pip install -r requirements.txt`)
+   and starts it with `bash scripts/start.sh`, which on every start:
+   - `alembic upgrade head` — creates/updates the tables;
+   - `python -m app.bootstrap` — on an empty database imports the real match history and creates the admin;
+   - `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
+3. Every `git push` to `main` redeploys automatically. `GET /health` must return `{"database": "ok"}`.
+
+| Environment variable | Value on Render | Purpose |
+|----------------------|-----------------|---------|
+| `ENVIRONMENT` | `production` | the app refuses to start with a weak or default `JWT_SECRET_KEY` |
+| `DATABASE_URL` | from the database (`fromDatabase`) | `postgresql://…` is rewritten to `postgresql+psycopg://…` in `app/config.py` |
+| `JWT_SECRET_KEY` | generated by Render | signs the access tokens |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `60` | token lifetime |
+| `ADMIN_USERNAME`, `ADMIN_EMAIL` | `admin`, `admin@sdu.edu.kz` | first administrator |
+| `ADMIN_PASSWORD` | generated by Render | read it in the dashboard: sdu-score → Environment |
+
+No secret is stored in the repository. Free plan limits: the service sleeps after 15 minutes idle,
+and the free database expires 30 days after creation (a new empty database is filled again automatically).
+
+Production-like run on your machine (empty database, same script as Render):
+
+```bash
+ENVIRONMENT=production DATABASE_URL=postgresql://sdu@localhost:5432/sdu_score_deploytest \
+JWT_SECRET_KEY=$(openssl rand -hex 32) ADMIN_USERNAME=admin ADMIN_EMAIL=admin@sdu.edu.kz \
+ADMIN_PASSWORD='choose-one-1' PORT=8001 bash scripts/start.sh
+```
+
+## Debugging and AI-assisted development
+
+Tools we used: the uvicorn and PostgreSQL logs, `GET /health`, Swagger UI (`/docs`) to call endpoints by hand,
+browser DevTools (Network tab for status codes and JSON error bodies, Console, Application → Local Storage
+for the JWT, computed styles), `pytest` (end-to-end API tests on a real PostgreSQL) and the Render logs.
+
+Problems found while integrating and how they were fixed:
+
+| Symptom | Cause (how we found it) | Fix |
+|---------|-------------------------|-----|
+| Every page showed `500 Internal Server Error` | the local PostgreSQL had crashed after the project folder was renamed (server log: `could not stat data directory`; `/health` said `database: unavailable`) | restart it with `scripts/dev_db.sh` |
+| `python` / `uvicorn` stopped working after moving the folder | the virtualenv's scripts still pointed at the old path | recreate `.venv` |
+| New pages didn't appear after an update | the browser kept the old `index.html` / `app.js` in its cache | `Cache-Control: no-cache` on `/` and versioned assets `app.js?v=N` |
+| "Please match the requested format" on registration | an email typed into the *Логин* field (pattern `[A-Za-z0-9_.]+`) | the field's hint lists the allowed characters |
+| A regular user creating a team got only "Only administrators can do this" | the generic `require_admin` dependency answered before the service | the router passes the user to the service, which explains: ask an administrator |
+| The W/D/L form column in tables had broken spacing | CSS class clash: `.form` was used for both forms and the form guide (DevTools → computed styles) | form styles scoped to `form.form` |
+| A permission test expected 403 but got 422 | Pydantic validates the body before the endpoint checks permissions (`coach_name` was 1 letter) | valid test data, so the test really checks authorization |
+| Render's `DATABASE_URL` would fail with "No module named psycopg2" | hosting gives `postgresql://`, SQLAlchemy's default driver is psycopg2, we install psycopg 3 | URL rewritten in `app/config.py`, covered by `tests/test_deploy.py` |
+
+**AI use.** We used an AI coding assistant (Claude Code) to review the code against each assignment, suggest an
+implementation, write tests, and explain errors from logs and screenshots. Every change was read by us, run
+locally, checked with `pytest` (54 tests) and by clicking through the website before it was committed.
+Production secrets are generated by Render and were never shared with the AI tool or committed.
 
 ## Data model
 
