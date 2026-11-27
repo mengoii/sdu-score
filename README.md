@@ -182,6 +182,12 @@ recorded through the API.
 home (latest results, all-time top scorers, champions), tournament (matches by stage, league/group tables with
 form, top scorers), match (score, timeline, head-to-head), team and player pages, search.
 
+Accounts on the website (Assignment 7): **Войти / Регистрация** in the top bar (`#/login`, `#/register`) use
+`POST /auth/login` and `POST /auth/register`; the JWT is kept in the browser's localStorage and sent as
+`Authorization: Bearer`. `#/account` shows your profile and teams and lets you create a team; on a team you manage
+there is a "Управление командой" card (add / remove players). Administrators also get a users table
+(make admin, block / unblock). The API still checks every permission, so the UI only hides what you can't do.
+
 ## Data model
 
 ```

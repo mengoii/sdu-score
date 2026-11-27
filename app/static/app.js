@@ -4,15 +4,60 @@
 const view = document.getElementById("view");
 const cache = {};
 
+// ------------------------------------------------------------------ session (JWT from POST /auth/login)
+const TOKEN_KEY = "sdu_score_token";
+let authToken = null;
+let currentUser = null;
+try { authToken = localStorage.getItem(TOKEN_KEY); } catch (_) { /* storage blocked: stay logged out */ }
+
+function setSession(token, user) {
+  authToken = token;
+  currentUser = user;
+  try { localStorage.setItem(TOKEN_KEY, token); } catch (_) { /* keep it in memory only */ }
+  renderAccountNav();
+}
+function clearSession() {
+  authToken = null;
+  currentUser = null;
+  try { localStorage.removeItem(TOKEN_KEY); } catch (_) { /* nothing stored */ }
+  renderAccountNav();
+}
+const isAdmin = () => currentUser?.role === "admin";
+const canManageTeam = (team) => !!currentUser && (isAdmin() || team.owner_id === currentUser.id);
+
 // ------------------------------------------------------------------ helpers
-async function api(path) {
-  const res = await fetch(path, { headers: { Accept: "application/json" } });
-  if (!res.ok) {
-    let msg = `Ошибка ${res.status}`;
-    try { msg = (await res.json()).error.message; } catch (_) { /* keep default */ }
-    throw new Error(msg);
+const STATUS_TEXT = { 401: "Нужно войти", 403: "Нет доступа", 404: "Не найдено", 409: "Конфликт", 422: "Ошибка в данных" };
+const FIELD_RU = { email: "Email", username: "Логин", password: "Пароль", full_name: "Имя", name: "Название",
+  first_name: "Имя", last_name: "Фамилия", jersey_number: "Номер", coach_name: "Тренер", role: "Роль" };
+
+class ApiError extends Error {
+  constructor(status, data) {
+    const err = data && data.error;
+    let text = err ? err.message : `Ошибка ${status}`;
+    if (err && Array.isArray(err.details) && err.details.length && "field" in err.details[0]) {
+      text = err.details.map((d) => `${FIELD_RU[d.field] || d.field || "—"}: ${String(d.message).replace(/^Value error, /, "")}`).join("\n");
+    }
+    super(`${status} · ${STATUS_TEXT[status] || "Ошибка"} — ${text}`);
+    this.status = status;
   }
-  return res.json();
+}
+
+/** Calls the REST API. Sends the JWT when logged in; `json` for JSON bodies, `form` for form data (login). */
+async function api(path, { method = "GET", json, form } = {}) {
+  const headers = { Accept: "application/json" };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  let body;
+  if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
+  if (form) body = new URLSearchParams(form);
+  const res = await fetch(path, { method, headers, body });
+  if (res.status === 204) return null;
+  let data = null;
+  try { data = await res.json(); } catch (_) { /* empty body */ }
+  if (!res.ok) {
+    if (res.status === 401 && authToken) clearSession();  // expired or invalid token
+    throw new ApiError(res.status, data);
+  }
+  return data;
 }
 async function cached(path) {
   if (!cache[path]) cache[path] = api(path);
@@ -293,6 +338,7 @@ async function pageTeam(id) {
         ["Забито", stats.goals_for], ["Пропущено", stats.goals_against], ["Сухие", stats.clean_sheets],
         ["Жёлтые", stats.yellow_cards], ["Красные", stats.red_cards]]
         .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`)}
+    ${teamManageCard(team)}
     <div class="grid-2">
       <div>${card("Матчи", recent.length ? recent.slice(0, 40).map((m) => matchRow(m, { showDate: true })).join("") : empty("Матчей нет"), `${matches.length}`)}</div>
       <div>
@@ -300,6 +346,7 @@ async function pageTeam(id) {
         ${card("Турниры", their.map((t) => `<a class="list-row" href="#/tournament/${t.id}">${badge(short(t))}<div class="grow">${esc(t.name)} ${esc(t.season)}</div></a>`).join("") || empty("—"))}
       </div>
     </div>`;
+  wireTeamManage(team);
 }
 
 async function pagePlayer(id) {
@@ -321,6 +368,225 @@ async function pagePlayer(id) {
 async function pageTeams() {
   const teams = await cached("/teams");
   view.innerHTML = card("Команды", `<div class="team-grid">${teams.map((t) => `<a href="#/team/${t.id}">${badge(t.name)}<span>${esc(t.name)}</span></a>`).join("")}</div>`, `${teams.length}`);
+}
+
+// ------------------------------------------------------------------ accounts: forms
+function showAlert(box, message, ok = false) {
+  box.textContent = message;
+  box.className = `alert ${ok ? "ok" : "error"}`;
+  box.hidden = false;
+}
+/** Wires a form: collects its fields, runs `handler`, shows API errors (401/403/409/422) under the form. */
+function onSubmit(form, handler) {
+  const box = form.querySelector(".alert");
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const button = form.querySelector("button[type=submit]");
+    box.hidden = true;
+    button.disabled = true;
+    try { await handler(Object.fromEntries(new FormData(form))); }
+    catch (err) { showAlert(box, err.message); }
+    finally { button.disabled = false; }
+  });
+}
+const compact = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== "" && v != null));
+const authBox = (title, body) => `<div class="auth-wrap">${card(title, body)}</div>`;
+
+async function pageLogin() {
+  if (currentUser) { location.hash = "#/account"; return; }
+  view.innerHTML = authBox("Вход", html`<form class="form" id="login-form">
+      <label>Логин или email<input name="username" autocomplete="username" required></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="alert" hidden></div>
+      <button class="btn primary" type="submit">Войти</button>
+      <div class="muted">Нет аккаунта? <a class="link" href="#/register">Зарегистрироваться</a></div>
+    </form>`);
+  onSubmit(view.querySelector("#login-form"), async (data) => {
+    const res = await api("/auth/login", { method: "POST", form: data });
+    setSession(res.access_token, res.user);
+    location.hash = "#/account";
+  });
+}
+
+async function pageRegister() {
+  if (currentUser) { location.hash = "#/account"; return; }
+  view.innerHTML = authBox("Регистрация", html`<form class="form" id="register-form">
+      <label>Email<input name="email" type="email" autocomplete="email" required></label>
+      <label>Логин<input name="username" autocomplete="username" required minlength="3" maxlength="30"
+        pattern="[A-Za-z0-9_.]+" title="Латинские буквы, цифры, _ и ."></label>
+      <label>Имя и фамилия <span class="hint">(необязательно)</span><input name="full_name" maxlength="100"></label>
+      <label>Пароль<input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+      <label>Повторите пароль<input name="password2" type="password" autocomplete="new-password" required></label>
+      <div class="hint">Минимум 8 символов, хотя бы одна буква и одна цифра.</div>
+      <div class="alert" hidden></div>
+      <button class="btn primary" type="submit">Создать аккаунт</button>
+      <div class="muted">Уже есть аккаунт? <a class="link" href="#/login">Войти</a></div>
+    </form>`);
+  onSubmit(view.querySelector("#register-form"), async ({ password2, ...data }) => {
+    if (data.password !== password2) throw new Error("Пароли не совпадают");
+    await api("/auth/register", { method: "POST", json: compact(data) });
+    const res = await api("/auth/login", { method: "POST", form: { username: data.username, password: data.password } });
+    setSession(res.access_token, res.user);
+    location.hash = "#/account";
+  });
+}
+
+const ROLE_RU = { admin: "Администратор", user: "Менеджер команды" };
+const rolePill = (role) => `<span class="pill ${role === "admin" ? "admin" : ""}">${ROLE_RU[role] || esc(role)}</span>`;
+
+async function pageAccount() {
+  if (!authToken) { location.hash = "#/login"; return; }
+  const me = await api("/auth/me");
+  currentUser = me;
+  renderAccountNav();
+  const faculties = await cached("/faculties");
+  const rights = me.role === "admin"
+    ? "Полный доступ: факультеты, турниры, расписание, live-события, любые команды и аккаунты пользователей."
+    : "Вы можете создавать команды и управлять только своими: состав, данные команды, заявка на турнир.";
+  const teams = me.teams.length
+    ? me.teams.map((t) => `<a class="list-row" href="#/team/${t.id}">${badge(t.name)}<div class="grow">${esc(t.name)}</div><span class="muted">управлять →</span></a>`).join("")
+    : empty("Вы пока не управляете ни одной командой");
+  view.innerHTML = html`
+    <div class="hero">${badge(me.username, "lg")}<div><h1>${esc(me.full_name || me.username)}</h1>
+      <div class="sub">@${esc(me.username)} · ${esc(me.email)} · ${rolePill(me.role)}</div></div>
+      <button class="btn ghost push" id="logout-btn">Выйти</button></div>
+    <div class="grid-2">
+      <div>
+        ${card("Мои команды", teams, `${me.teams.length}`)}
+        ${card("Новая команда", html`<form class="form" id="team-form">
+            <label>Название<input name="name" required minlength="2" maxlength="60"></label>
+            <div class="row">
+              <label>Факультет<select name="faculty_id"><option value="">—</option>
+                ${faculties.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("")}</select></label>
+              <label>Тренер<input name="coach_name" maxlength="60"></label>
+            </div>
+            <div class="alert" hidden></div>
+            <button class="btn primary" type="submit">Создать команду</button>
+            <div class="hint">Вы станете менеджером этой команды.</div>
+          </form>`)}
+      </div>
+      <div>
+        ${card("Профиль", html`<div class="kv">
+            <div class="muted">Логин</div><div>${esc(me.username)}</div>
+            <div class="muted">Email</div><div>${esc(me.email)}</div>
+            <div class="muted">Имя</div><div>${esc(me.full_name || "—")}</div>
+            <div class="muted">Роль</div><div>${rolePill(me.role)}</div>
+            <div class="muted">С нами с</div><div>${fmtDay(me.created_at)}</div>
+          </div><div class="pad muted">${rights}</div>`)}
+      </div>
+    </div>
+    ${me.role === "admin" ? await usersCard(me) : ""}`;
+
+  view.querySelector("#logout-btn").onclick = logout;
+  onSubmit(view.querySelector("#team-form"), async (data) => {
+    const body = compact(data);
+    if (body.faculty_id) body.faculty_id = Number(body.faculty_id);
+    const team = await api("/teams", { method: "POST", json: body });
+    delete cache["/teams"];
+    location.hash = `#/team/${team.id}`;
+  });
+  wireUserActions();
+}
+
+async function usersCard(me) {
+  const users = await api("/users");
+  const rows = users.map((u) => {
+    const self = u.id === me.id;
+    const actions = self ? `<span class="muted">это вы</span>` : html`
+      <button class="btn small" data-user="${u.id}" data-set-role="${u.role === "admin" ? "user" : "admin"}">
+        ${u.role === "admin" ? "Снять админа" : "Сделать админом"}</button>
+      <button class="btn small ${u.is_active ? "danger" : ""}" data-user="${u.id}" data-set-active="${!u.is_active}">
+        ${u.is_active ? "Заблокировать" : "Разблокировать"}</button>`;
+    return html`<tr>
+      <td>${u.id}</td><td class="l"><b>${esc(u.username)}</b><div class="muted">${esc(u.email)}</div></td>
+      <td>${rolePill(u.role)}</td>
+      <td>${u.is_active ? '<span class="pill ok">активен</span>' : '<span class="pill live">заблокирован</span>'}</td>
+      <td class="l actions">${actions}</td></tr>`;
+  }).join("");
+  return card("Пользователи (администратор)", html`<div class="table-wrap"><table>
+      <thead><tr><th>ID</th><th class="l">Пользователь</th><th>Роль</th><th>Статус</th><th class="l">Действия</th></tr></thead>
+      <tbody>${rows}</tbody></table></div><div class="alert" id="users-alert" hidden></div>`, `${users.length}`);
+}
+function wireUserActions() {
+  view.querySelectorAll("[data-user]").forEach((b) => b.onclick = async () => {
+    const body = b.dataset.setRole ? { role: b.dataset.setRole } : { is_active: b.dataset.setActive === "true" };
+    b.disabled = true;
+    try { await api(`/users/${b.dataset.user}`, { method: "PATCH", json: body }); await pageAccount(); }
+    catch (err) { showAlert(view.querySelector("#users-alert"), err.message); b.disabled = false; }
+  });
+}
+
+function logout() {
+  clearSession();
+  location.hash = "#/";
+}
+
+// ------------------------------------------------------------------ accounts: managing a team (owner or admin)
+const POSITIONS = [["GK", "Вратарь"], ["DF", "Защитник"], ["MF", "Полузащитник"], ["FW", "Нападающий"]];
+
+function teamManageCard(team) {
+  if (!canManageTeam(team)) return "";
+  const who = team.owner_id === currentUser.id ? "Вы менеджер этой команды." : "Вы администратор: можете управлять любой командой.";
+  const roster = team.players.length ? team.players.map((p) => html`<div class="list-row">
+      <span class="pos">${p.jersey_number ?? "–"}</span>
+      <div class="grow">${playerLink(p.id, p.full_name)}${p.position ? ` <span class="muted">· ${esc(p.position)}</span>` : ""}</div>
+      <button class="btn small danger" data-remove-player="${p.id}">Удалить</button></div>`).join("") : empty("В составе пока никого нет");
+  return card("Управление командой", html`
+    <div class="pad muted">${who}</div>
+    <form class="form" id="player-form">
+      <div class="row">
+        <label>Имя<input name="first_name" required maxlength="50"></label>
+        <label>Фамилия<input name="last_name" required maxlength="50"></label>
+      </div>
+      <div class="row">
+        <label>Номер<input name="jersey_number" type="number" min="1" max="99"></label>
+        <label>Позиция<select name="position"><option value="">—</option>
+          ${POSITIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+      </div>
+      <div class="alert" hidden></div>
+      <button class="btn primary" type="submit">Добавить игрока</button>
+    </form>
+    <div class="card-sub">Состав</div>
+    ${roster}`, `${team.players.length} игроков`);
+}
+
+function wireTeamManage(team) {
+  const form = view.querySelector("#player-form");
+  if (!form) return;
+  onSubmit(form, async (data) => {
+    const body = compact(data);
+    if (body.jersey_number) body.jersey_number = Number(body.jersey_number);
+    await api(`/teams/${team.id}/players`, { method: "POST", json: body });
+    await pageTeam(team.id);
+  });
+  view.querySelectorAll("[data-remove-player]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Удалить игрока из состава?")) return;
+    b.disabled = true;
+    try { await api(`/players/${b.dataset.removePlayer}`, { method: "DELETE" }); await pageTeam(team.id); }
+    catch (err) { showAlert(form.querySelector(".alert"), err.message); b.disabled = false; }
+  });
+}
+
+// ------------------------------------------------------------------ top bar account area
+function renderAccountNav() {
+  const box = document.getElementById("account-nav");
+  if (!box) return;
+  if (!currentUser) {
+    box.innerHTML = `<a class="btn" href="#/login">Войти</a><a class="btn primary" href="#/register">Регистрация</a>`;
+    return;
+  }
+  box.innerHTML = html`<a class="user-chip" href="#/account" title="Мой аккаунт">${badge(currentUser.username)}
+      <span class="name">${esc(currentUser.username)}</span>${currentUser.role === "admin" ? '<span class="pill admin">admin</span>' : ""}</a>
+    <button class="btn ghost" id="nav-logout">Выйти</button>`;
+  box.querySelector("#nav-logout").onclick = logout;
+}
+
+async function initSession() {
+  if (authToken) {
+    try { currentUser = await api("/auth/me"); }
+    catch (err) { if (err.status === 401 || err.status === 403) clearSession(); }
+  }
+  renderAccountNav();
 }
 
 // ------------------------------------------------------------------ sidebar, search, router
@@ -367,6 +633,9 @@ const routes = [
   [/^#\/team\/(\d+)$/, pageTeam],
   [/^#\/teams$/, pageTeams],
   [/^#\/player\/(\d+)$/, pagePlayer],
+  [/^#\/login$/, pageLogin],
+  [/^#\/register$/, pageRegister],
+  [/^#\/account$/, pageAccount],
 ];
 async function router() {
   const hash = location.hash || "#/";
@@ -386,4 +655,4 @@ async function router() {
 }
 window.addEventListener("hashchange", router);
 renderSidebar();
-router();
+initSession().then(router);

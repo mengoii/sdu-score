@@ -146,6 +146,39 @@ tbody tr:hover { background: var(--panel-2); }
 .team-grid a:hover { background: var(--panel-2); }
 .empty { padding: 24px; text-align: center; color: var(--muted); }
 
+/* accounts */
+.account-nav { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.user-chip { display: inline-flex; align-items: center; gap: 8px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 14px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; cursor: pointer; white-space: nowrap; }
+.btn:hover { border-color: var(--accent); color: var(--text); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.1); color: #fff; }
+.btn.ghost { background: none; }
+.btn.danger { color: var(--loss); }
+.btn.small { padding: 4px 10px; font-size: 12px; border-radius: 8px; }
+.btn:disabled { opacity: .55; cursor: default; }
+.push { margin-left: auto; }
+.link { color: var(--accent); }
+.auth-wrap { max-width: 440px; margin: 24px auto; }
+.form { display: grid; gap: 12px; padding: 16px; }
+.form label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.form input, .form select { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--text); font: inherit; outline: none; }
+.form input:focus, .form select:focus { border-color: var(--accent); }
+.form .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.hint { font-size: 12px; color: var(--muted); }
+.alert { padding: 10px 12px; border-radius: 10px; font-size: 13px; white-space: pre-line; }
+.alert.error { background: #3a1416; color: #ffb4b6; }
+.alert.ok { background: #12351f; color: var(--win); }
+#users-alert { margin: 12px 16px; }
+.pill.admin { background: #1b2a4a; color: var(--accent); }
+.kv { display: grid; grid-template-columns: 120px minmax(0, 1fr); }
+.kv > div { padding: 9px 16px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.card-sub { padding: 8px 16px; font-size: 12px; color: var(--muted); background: #141820;
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+td.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
   .sidebar { position: static; max-height: none; }
@@ -156,4 +189,6 @@ tbody tr:hover { background: var(--panel-2); }
   .search { width: 100%; }
   .topbar { gap: 12px; }
   .scoreboard .big { font-size: 34px; }
+  .user-chip .name, .user-chip .pill { display: none; }
+  .account-nav .btn { padding: 7px 10px; }
 }
