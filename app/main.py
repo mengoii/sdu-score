@@ -23,8 +23,8 @@ teams and rosters, fixtures, live goals and cards, league tables and top scorers
 | Role | Can do |
 |------|--------|
 | anyone | read all tournaments, matches, teams, players and statistics |
-| `user` (team manager) | create teams; edit, delete, manage the roster of and enroll/withdraw **only the teams they own** |
-| `admin` (organiser) | everything: faculties, tournaments, fixtures, live results, any team, user accounts |
+| `user` | manage **only the team an admin assigned to them**: edit it, its roster, enroll/withdraw it |
+| `admin` (organiser) | everything: faculties, tournaments, fixtures, live results, create/delete teams and assign their manager, user accounts |
 """
 
 app = FastAPI(title=settings.app_name, version="1.1.0", description=DESCRIPTION)

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Path, Query, status
 
-from app.deps import CurrentUser, get_store
+from app.deps import AdminUser, CurrentUser, get_store
 from app.enums import MatchStatus, Position
 from app.schemas.match import MatchRead
 from app.schemas.player import PlayerCreate, PlayerRead
@@ -23,9 +23,9 @@ def list_teams(
     return service.list_teams(store, faculty_id, search)
 
 
-@router.post("", response_model=TeamRead, status_code=status.HTTP_201_CREATED, summary="Create a team (you become its manager)")
+@router.post("", response_model=TeamRead, status_code=status.HTTP_201_CREATED, summary="Create a team and assign its manager (admin)")
 def create_team(data: TeamCreate, user: CurrentUser, store=Depends(get_store)):
-    return service.create_team(store, data, user)
+    return service.create_team(store, data, user)  # the service allows admins only, with a hint for others
 
 
 @router.get("/{team_id}", response_model=TeamDetail, summary="Team with faculty, roster and tournaments")
@@ -38,9 +38,9 @@ def update_team(data: TeamUpdate, user: CurrentUser, team_id: int = TeamId, stor
     return service.update_team(store, team_id, data, user)
 
 
-@router.delete("/{team_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a team (its manager or an admin)")
-def delete_team(user: CurrentUser, team_id: int = TeamId, store=Depends(get_store)):
-    service.delete_team(store, team_id, user)
+@router.delete("/{team_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a team (admin)")
+def delete_team(admin: AdminUser, team_id: int = TeamId, store=Depends(get_store)):
+    service.delete_team(store, team_id, admin)
 
 
 @router.get("/{team_id}/players", response_model=list[PlayerRead], summary="Team roster")

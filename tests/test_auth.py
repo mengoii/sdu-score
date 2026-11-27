@@ -169,6 +169,7 @@ def test_regular_users_cannot_do_admin_actions(client):
     tour = {"name": "Spring League", "season": "2027", "start_date": "2027-03-01", "end_date": "2027-05-31"}
     forbidden = [
         client.post("/faculties", json={"name": "Medicine", "code": "MED"}, headers=AIDAR),
+        client.post("/teams", json={"name": "New FC"}, headers=AIDAR),
         client.delete("/faculties/4", headers=AIDAR),
         client.post("/tournaments", json=tour, headers=AIDAR),
         client.post("/tournaments/1/finish", headers=AIDAR),
@@ -223,17 +224,26 @@ def test_transfers_need_both_teams(client):
     assert r.status_code == 200 and r.json()["team_id"] == 2
 
 
-def test_new_user_creates_and_owns_a_team(client):
+def test_only_admins_create_and_delete_teams(client):
     user, headers = signup_and_login(client)
-    r = client.post("/teams", json={"name": "Aibek United", "faculty_id": 1}, headers=headers)
+    r = client.post("/teams", json={"name": "Aibek United"}, headers=headers)
+    assert r.status_code == 403 and "ask an administrator" in error(r)["message"]
+    assert client.delete("/teams/1", headers=AIDAR).status_code == 403  # not even the team's own manager
+
+    # the admin creates a team and assigns it to the user, who then manages it
+    r = client.post("/teams", json={"name": "Aibek United", "faculty_id": 1, "owner_id": user["id"]}, headers=ADMIN)
     assert r.status_code == 201 and r.json()["owner_id"] == user["id"]
     tid = r.json()["id"]
-    assert client.post(f"/teams/{tid}/players", json={"first_name": "A", "last_name": "B"}, headers=headers).status_code == 201
-    assert client.patch(f"/teams/{tid}", json={"name": "Aibek City"}, headers=AIDAR).status_code == 403
     assert [t["id"] for t in client.get("/auth/me", headers=headers).json()["teams"]] == [tid]
-    # business rules still apply to owners
-    assert client.post("/teams", json={"name": "ens eagles"}, headers=headers).status_code == 409
-    assert client.delete(f"/teams/{tid}", headers=headers).status_code == 204
+    assert client.post(f"/teams/{tid}/players", json={"first_name": "A", "last_name": "B"}, headers=headers).status_code == 201
+    assert client.patch(f"/teams/{tid}", json={"name": "Aibek City"}, headers=headers).status_code == 200
+    assert client.patch(f"/teams/{tid}", json={"name": "Other Name"}, headers=AIDAR).status_code == 403
+    assert client.delete(f"/teams/{tid}", headers=headers).status_code == 403
+
+    # without owner_id the team has no manager; owner_id must be an existing user
+    assert client.post("/teams", json={"name": "Free Agents"}, headers=ADMIN).json()["owner_id"] is None
+    assert client.post("/teams", json={"name": "Ghost FC", "owner_id": 999}, headers=ADMIN).status_code == 404
+    assert client.delete(f"/teams/{tid}", headers=ADMIN).status_code == 204
 
 
 def test_only_admins_assign_team_managers(client):

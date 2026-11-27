@@ -10,7 +10,7 @@ TeamName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2,
 CoachName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=60)]
 
 
-OWNER_HELP = "User who manages the team. Defaults to you; only administrators may set someone else."
+OWNER_HELP = "User who will manage the team (roster, details, tournament entries). Leave empty for no manager."
 
 
 class TeamCreate(BaseModel):

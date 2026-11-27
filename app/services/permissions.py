@@ -1,9 +1,10 @@
 """Who may do what.
 
 Roles
-* admin - the league organiser: faculties, tournaments, fixtures, live results, users, and any team.
-* user  - a team manager: creates teams and manages only the teams they own
-          (team details, roster, enrolling into / withdrawing from tournaments).
+* admin - the league organiser: faculties, tournaments, fixtures, live results, users;
+          creates and deletes teams and assigns each team's manager (teams.owner_id).
+* user  - a regular account. Can't create teams; an administrator assigns a team to them,
+          and then they manage only that team (details, roster, enrolling into / withdrawing from tournaments).
 
 Everyone, even without an account, can read all public data (GET endpoints).
 """

@@ -51,21 +51,22 @@ def get_team_detail(store, team_id: int) -> dict:
 
 
 def _check_owner(store, actor, owner_id: int | None) -> None:
-    """Only administrators can make someone else (or nobody) the manager of a team."""
-    if owner_id != actor.id:
-        ensure_admin(actor, "assign a team to another manager")
+    """Only administrators decide who manages a team."""
+    ensure_admin(actor, "assign a team's manager")
     if owner_id is not None:
         get_or_404(store.users, owner_id, "User")
 
 
 def create_team(store, data: TeamCreate, actor):
-    """The creator becomes the team's manager unless an administrator picks someone else."""
+    """Only administrators create teams; `owner_id` picks the user who will manage it (optional)."""
+    ensure_admin(actor, "create teams; ask an administrator to create one and assign it to you")
     if data.faculty_id is not None:
         get_or_404(store.faculties, data.faculty_id, "Faculty")
-    owner_id = data.owner_id if "owner_id" in data.model_fields_set else actor.id
-    _check_owner(store, actor, owner_id)
+    _check_owner(store, actor, data.owner_id)
     _check_name_unique(store, data.name)
-    team = store.teams.add(name=data.name, faculty_id=data.faculty_id, coach_name=data.coach_name, owner_id=owner_id)
+    team = store.teams.add(
+        name=data.name, faculty_id=data.faculty_id, coach_name=data.coach_name, owner_id=data.owner_id
+    )
     store.commit()
     return team
 
@@ -88,7 +89,7 @@ def update_team(store, team_id: int, data: TeamUpdate, actor):
 def delete_team(store, team_id: int, actor) -> None:
     """A team that already has matches is part of tournament history and cannot be deleted."""
     team = get_team(store, team_id)
-    ensure_team_manager(actor, team, "delete this team")
+    ensure_admin(actor, "delete teams")
     matches = team_matches(store, team_id)
     if matches:
         raise ConflictError(

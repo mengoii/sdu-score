@@ -72,19 +72,20 @@ unknown user gives the same 401 message, so the API doesn't reveal which account
 
 **Roles and ownership**
 
-| Action | anyone | `user` (team manager) | `admin` (organiser) |
+| Action | anyone | `user` | `admin` (organiser) |
 |--------|:------:|:---------------------:|:-------------------:|
 | Read tournaments, matches, teams, players, stats | ✅ | ✅ | ✅ |
-| Create a team (you become its manager) | | ✅ | ✅ |
-| Edit / delete a team, add / edit / remove its players | | own teams only | any team |
+| Create or delete a team | | | ✅ |
+| Edit a team, add / edit / remove its players | | assigned teams only | any team |
 | Transfer a player | | between own teams only | any teams |
 | Enroll / withdraw a team in a tournament | | own teams only | any team |
 | Assign a team's manager (`owner_id`) | | | ✅ |
 | Faculties, tournaments, fixtures, live results and events | | | ✅ |
 | Manage user accounts | | own account (read) | ✅ |
 
-- Teams have an optional manager (`teams.owner_id → users.id`). Teams imported from Telegram have none, so only
-  admins can edit them until an admin assigns a manager with `PATCH /teams/{id}` `{"owner_id": ...}`.
+- Users can't create teams themselves: they ask an administrator, who creates the team with
+  `POST /teams` `{"name": ..., "owner_id": <user id>}` or assigns an existing one with `PATCH /teams/{id}` `{"owner_id": ...}`.
+  From then on that user manages the team (`teams.owner_id → users.id`). Teams imported from Telegram start with no manager.
 - An admin can't remove their own admin role, block or delete their own account (409), so the system always keeps an admin.
 - Blocked (`is_active: false`) users can't log in and their existing tokens stop working (403).
 - The checks run in the service layer (`app/services/permissions.py`); every business rule from Assignments 5–6
@@ -184,9 +185,10 @@ form, top scorers), match (score, timeline, head-to-head), team and player pages
 
 Accounts on the website (Assignment 7): **Войти / Регистрация** in the top bar (`#/login`, `#/register`) use
 `POST /auth/login` and `POST /auth/register`; the JWT is kept in the browser's localStorage and sent as
-`Authorization: Bearer`. `#/account` shows your profile and teams and lets you create a team; on a team you manage
-there is a "Управление командой" card (add / remove players). Administrators also get a users table
-(make admin, block / unblock). The API still checks every permission, so the UI only hides what you can't do.
+`Authorization: Bearer`. `#/account` shows your profile and the teams assigned to you; on a team you manage
+there is a "Управление командой" card (add / remove players). Administrators also create teams (choosing the
+manager), reassign or delete any team, and get a users table (make admin, block / unblock). The API still checks
+every permission, so the UI only hides what you can't do.
 
 ## Data model
 
@@ -248,10 +250,11 @@ With the demo data (`python -m app.seed`):
 2. `POST /teams/1/players` without logging in → 401.
 3. `POST /auth/register` with `{"email": "aibek@sdu.edu.kz", "username": "aibek", "password": "Football2026"}` → 201;
    again → 409.
-4. **Authorize** as `aibek`. `GET /auth/me` → your account. `POST /teams` `{"name": "Aibek United"}` → 201, you are its
-   `owner_id`. `POST /teams/{id}/players` on your team → 201; on team 1 → 403 (not your team).
-5. `POST /faculties` or `POST /matches/5/start` as `aibek` → 403 (admins only).
-6. **Logout**, **Authorize** as `admin`. `POST /matches/5/start`, then `POST /matches/5/events` with
+4. **Authorize** as `aibek`. `GET /auth/me` → your account. `POST /teams` `{"name": "Aibek United"}` → 403
+   (only admins create teams). `POST /teams/1/players` → 403 (not your team). `POST /faculties` → 403.
+5. **Logout**, **Authorize** as `admin`. `POST /teams` `{"name": "Aibek United", "owner_id": <aibek's id>}` → 201.
+   **Authorize** as `aibek` again: `POST /teams/{new id}/players` → 201 (now it's aibek's team).
+6. As `admin`: `POST /matches/5/start`, then `POST /matches/5/events` with
    `{"type": "goal", "minute": 10, "player_id": 7}` — score updates.
 7. Same endpoint with `player_id: 10` → 422 (player isn't in this match).
 8. `POST /matches/5/finish`, then try another event → 409 (match is locked).

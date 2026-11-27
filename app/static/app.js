@@ -322,9 +322,9 @@ async function pageMatch(id) {
 }
 
 async function pageTeam(id) {
-  const [team, stats, matches, scorers, tournaments] = await Promise.all([
+  const [team, stats, matches, scorers, tournaments, users] = await Promise.all([
     api(`/teams/${id}`), api(`/teams/${id}/stats`), api(`/teams/${id}/matches`),
-    api(`/teams/${id}/top-scorers?limit=15`), cached("/tournaments"),
+    api(`/teams/${id}/top-scorers?limit=15`), cached("/tournaments"), isAdmin() ? api("/users") : [],
   ]);
   const recent = [...matches].reverse();
   const form = computeForm(matches)[team.id] || [];
@@ -338,7 +338,7 @@ async function pageTeam(id) {
         ["Забито", stats.goals_for], ["Пропущено", stats.goals_against], ["Сухие", stats.clean_sheets],
         ["Жёлтые", stats.yellow_cards], ["Красные", stats.red_cards]]
         .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`)}
-    ${teamManageCard(team)}
+    ${teamManageCard(team, users)}
     <div class="grid-2">
       <div>${card("Матчи", recent.length ? recent.slice(0, 40).map((m) => matchRow(m, { showDate: true })).join("") : empty("Матчей нет"), `${matches.length}`)}</div>
       <div>
@@ -439,13 +439,31 @@ async function pageAccount() {
   const me = await api("/auth/me");
   currentUser = me;
   renderAccountNav();
-  const faculties = await cached("/faculties");
-  const rights = me.role === "admin"
-    ? "Полный доступ: факультеты, турниры, расписание, live-события, любые команды и аккаунты пользователей."
-    : "Вы можете создавать команды и управлять только своими: состав, данные команды, заявка на турнир.";
+  const admin = me.role === "admin";
+  const [faculties, users] = await Promise.all([cached("/faculties"), admin ? api("/users") : []]);
+  const rights = admin
+    ? "Полный доступ: факультеты, турниры, расписание, live-события, создание и удаление команд, назначение менеджеров, аккаунты пользователей."
+    : "Вы можете управлять только командами, которые вам назначил администратор: состав, данные команды, заявка на турнир.";
   const teams = me.teams.length
     ? me.teams.map((t) => `<a class="list-row" href="#/team/${t.id}">${badge(t.name)}<div class="grow">${esc(t.name)}</div><span class="muted">управлять →</span></a>`).join("")
-    : empty("Вы пока не управляете ни одной командой");
+    : empty(admin ? "Вы не менеджер ни одной команды (как администратор вы управляете всеми)" : "Вам пока не назначена ни одна команда");
+  const newTeam = admin
+    ? card("Новая команда", html`<form class="form" id="team-form">
+        <label>Название<input name="name" required minlength="2" maxlength="60"></label>
+        <div class="row">
+          <label>Факультет<select name="faculty_id"><option value="">—</option>
+            ${faculties.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("")}</select></label>
+          <label>Тренер<input name="coach_name" maxlength="60"></label>
+        </div>
+        <label>Менеджер команды${managerSelect(users)}</label>
+        <div class="alert" hidden></div>
+        <button class="btn primary" type="submit">Создать команду</button>
+        <div class="hint">Менеджер сможет менять данные команды, её состав и заявки на турниры.</div>
+      </form>`)
+    : card("Как получить команду", html`<div class="pad">
+        Команды создаёт <b>администратор</b>. Если вы капитан или менеджер команды, попросите администратора
+        создать её и назначить вас менеджером — после этого она появится в «Мои команды», и вы сможете
+        управлять составом.</div>`);
   view.innerHTML = html`
     <div class="hero">${badge(me.username, "lg")}<div><h1>${esc(me.full_name || me.username)}</h1>
       <div class="sub">@${esc(me.username)} · ${esc(me.email)} · ${rolePill(me.role)}</div></div>
@@ -453,17 +471,7 @@ async function pageAccount() {
     <div class="grid-2">
       <div>
         ${card("Мои команды", teams, `${me.teams.length}`)}
-        ${card("Новая команда", html`<form class="form" id="team-form">
-            <label>Название<input name="name" required minlength="2" maxlength="60"></label>
-            <div class="row">
-              <label>Факультет<select name="faculty_id"><option value="">—</option>
-                ${faculties.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("")}</select></label>
-              <label>Тренер<input name="coach_name" maxlength="60"></label>
-            </div>
-            <div class="alert" hidden></div>
-            <button class="btn primary" type="submit">Создать команду</button>
-            <div class="hint">Вы станете менеджером этой команды.</div>
-          </form>`)}
+        ${newTeam}
       </div>
       <div>
         ${card("Профиль", html`<div class="kv">
@@ -475,12 +483,13 @@ async function pageAccount() {
           </div><div class="pad muted">${rights}</div>`)}
       </div>
     </div>
-    ${me.role === "admin" ? await usersCard(me) : ""}`;
+    ${admin ? usersCard(me, users) : ""}`;
 
   view.querySelector("#logout-btn").onclick = logout;
-  onSubmit(view.querySelector("#team-form"), async (data) => {
+  const teamForm = view.querySelector("#team-form");
+  if (teamForm) onSubmit(teamForm, async (data) => {
     const body = compact(data);
-    if (body.faculty_id) body.faculty_id = Number(body.faculty_id);
+    for (const key of ["faculty_id", "owner_id"]) if (body[key]) body[key] = Number(body[key]);
     const team = await api("/teams", { method: "POST", json: body });
     delete cache["/teams"];
     location.hash = `#/team/${team.id}`;
@@ -488,8 +497,13 @@ async function pageAccount() {
   wireUserActions();
 }
 
-async function usersCard(me) {
-  const users = await api("/users");
+function managerSelect(users, selected = null) {
+  const options = users.filter((u) => u.is_active).map((u) =>
+    `<option value="${u.id}" ${u.id === selected ? "selected" : ""}>${esc(u.username)}${u.full_name ? ` — ${esc(u.full_name)}` : ""}${u.role === "admin" ? " (admin)" : ""}</option>`);
+  return `<select name="owner_id"><option value="">— без менеджера —</option>${options.join("")}</select>`;
+}
+
+function usersCard(me, users) {
   const rows = users.map((u) => {
     const self = u.id === me.id;
     const actions = self ? `<span class="muted">это вы</span>` : html`
@@ -524,8 +538,16 @@ function logout() {
 // ------------------------------------------------------------------ accounts: managing a team (owner or admin)
 const POSITIONS = [["GK", "Вратарь"], ["DF", "Защитник"], ["MF", "Полузащитник"], ["FW", "Нападающий"]];
 
-function teamManageCard(team) {
+function teamManageCard(team, users = []) {
   if (!canManageTeam(team)) return "";
+  const adminTools = isAdmin() ? html`
+    <div class="card-sub">Администратор</div>
+    <form class="form" id="owner-form">
+      <label>Менеджер команды${managerSelect(users, team.owner_id)}</label>
+      <div class="alert" hidden></div>
+      <div class="row"><button class="btn" type="submit">Сохранить менеджера</button>
+        <button class="btn danger" type="button" id="delete-team">Удалить команду</button></div>
+    </form>` : "";
   const who = team.owner_id === currentUser.id ? "Вы менеджер этой команды." : "Вы администратор: можете управлять любой командой.";
   const roster = team.players.length ? team.players.map((p) => html`<div class="list-row">
       <span class="pos">${p.jersey_number ?? "–"}</span>
@@ -547,7 +569,8 @@ function teamManageCard(team) {
       <button class="btn primary" type="submit">Добавить игрока</button>
     </form>
     <div class="card-sub">Состав</div>
-    ${roster}`, `${team.players.length} игроков`);
+    ${roster}
+    ${adminTools}`, `${team.players.length} игроков`);
 }
 
 function wireTeamManage(team) {
@@ -559,6 +582,22 @@ function wireTeamManage(team) {
     await api(`/teams/${team.id}/players`, { method: "POST", json: body });
     await pageTeam(team.id);
   });
+  const ownerForm = view.querySelector("#owner-form");
+  if (ownerForm) {
+    onSubmit(ownerForm, async ({ owner_id }) => {
+      await api(`/teams/${team.id}`, { method: "PATCH", json: { owner_id: owner_id ? Number(owner_id) : null } });
+      await pageTeam(team.id);
+      showAlert(view.querySelector("#owner-form .alert"), "Менеджер сохранён", true);
+    });
+    view.querySelector("#delete-team").onclick = async () => {
+      if (!confirm(`Удалить команду «${team.name}»?`)) return;
+      try {
+        await api(`/teams/${team.id}`, { method: "DELETE" });
+        delete cache["/teams"];
+        location.hash = "#/account";
+      } catch (err) { showAlert(ownerForm.querySelector(".alert"), err.message); }
+    };
+  }
   view.querySelectorAll("[data-remove-player]").forEach((b) => b.onclick = async () => {
     if (!confirm("Удалить игрока из состава?")) return;
     b.disabled = true;
