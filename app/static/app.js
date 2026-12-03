@@ -130,6 +130,73 @@ function card(title, body, extra = "") {
 const empty = (text) => `<div class="empty">${esc(text)}</div>`;
 const loading = () => { view.innerHTML = `<div class="muted pad">Загрузка…</div>`; };
 
+// One key per match lets separate tabs save different games independently.
+const favoritePrefix = "sdu_score_favorite_";
+const favorites = new Set();
+try {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(favoritePrefix)) {
+      const id = Number(key.slice(favoritePrefix.length));
+      if (Number.isSafeInteger(id) && id > 0) favorites.add(id);
+    }
+  }
+} catch (_) { /* Favorites still work in this tab if storage is blocked. */ }
+
+function favoriteButton(m) {
+  const saved = favorites.has(m.id);
+  const label = m.home_team_name ? `${m.home_team_name} — ${m.away_team_name}` : `Матч №${m.id}`;
+  return html`<button class="favorite-star" type="button" data-favorite="${m.id}" aria-pressed="${saved}"
+    aria-label="В избранном: ${esc(label)}" title="${saved ? "Убрать из избранного" : "Добавить в избранное"}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.8 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.6-4.5 6.4-.9Z"/></svg>
+  </button>`;
+}
+
+function updateFavorite(id, saved) {
+  if (saved) favorites.add(id);
+  else favorites.delete(id);
+  for (const button of view.querySelectorAll(`[data-favorite="${id}"]`)) {
+    button.setAttribute("aria-pressed", String(saved));
+    button.title = saved ? "Убрать из избранного" : "Добавить в избранное";
+  }
+  if (location.hash === "#/favorites") router();
+}
+
+view.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-favorite]");
+  if (!button) return;
+  const id = Number(button.dataset.favorite);
+  const saved = !favorites.has(id);
+  try {
+    if (saved) localStorage.setItem(favoritePrefix + id, "1");
+    else localStorage.removeItem(favoritePrefix + id);
+  } catch (_) { /* Keep the change in memory. */ }
+  updateFavorite(id, saved);
+});
+window.addEventListener("storage", (event) => {
+  if (event.key?.startsWith(favoritePrefix)) {
+    const id = Number(event.key.slice(favoritePrefix.length));
+    if (Number.isSafeInteger(id) && id > 0) updateFavorite(id, event.newValue !== null);
+  }
+});
+
+async function pageFavorites() {
+  view.innerHTML = card("Избранное", '<div id="favorite-list"></div>');
+  const list = view.querySelector("#favorite-list");
+  if (!favorites.size) {
+    list.innerHTML = empty("Нажмите на звезду рядом с матчем, чтобы сохранить его здесь.");
+    return;
+  }
+  list.textContent = "Загрузка…";
+  const rows = await Promise.all([...favorites].reverse().map(async (id) => {
+    try {
+      return matchRow(await api(`/matches/${id}`), { showDate: true });
+    } catch (err) {
+      return `<div class="match-entry">${favoriteButton({ id })}<div class="pad">${err.status === 404 ? "Матч удалён" : esc(err.message)}</div></div>`;
+    }
+  }));
+  list.innerHTML = rows.join("");
+}
+
 // ------------------------------------------------------------------ match list
 function matchRow(m, { showDate = false } = {}) {
   const w = winner(m);
@@ -137,14 +204,14 @@ function matchRow(m, { showDate = false } = {}) {
   const pens = m.home_penalties != null ? `<div class="pens">пен. ${m.home_penalties}:${m.away_penalties}</div>` : "";
   const score = m.status === "scheduled" ? ["–", "–"] : [m.home_score, m.away_score];
   const meta = showDate ? fmtShort(m.kickoff) : (m.status === "finished" ? "FT" : STATUS_RU[m.status]);
-  return html`<a class="match-row" href="#/match/${m.id}">
+  return html`<div class="match-entry">${favoriteButton(m)}<a class="match-row" href="#/match/${m.id}">
     <div class="meta">${esc(meta)}<br>${m.status === "live" ? '<span class="pill live">LIVE</span>' : ""}</div>
     <div class="teams-col">
       <div class="t ${cls("home")}">${badge(m.home_team_name)}<span>${esc(m.home_team_name)}</span></div>
       <div class="t ${cls("away")}">${badge(m.away_team_name)}<span>${esc(m.away_team_name)}</span></div>
     </div>
     <div class="score-col"><div class="${cls("home")}">${score[0]}</div><div class="${cls("away")}">${score[1]}</div>${pens}</div>
-  </a>`;
+  </a></div>`;
 }
 function matchesByDay(matches) {
   if (!matches.length) return empty("Матчей нет");
@@ -185,21 +252,57 @@ function standingsTable(rows, form = {}, highlight = 1) {
 }
 function scorersList(rows, { showTeam = true } = {}) {
   if (!rows.length) return empty("Голов пока нет");
+  const medals = ["🥇", "🥈", "🥉"];
   return rows.map((r) => html`<div class="list-row">
-      <span class="pos ${r.rank <= 3 ? "top" : ""}">${r.rank}</span>
+      ${medals[r.rank - 1]
+        ? `<span class="pos medal" role="img" aria-label="${r.rank}-е место">${medals[r.rank - 1]}</span>`
+        : `<span class="pos">${r.rank}</span>`}
       ${badge(r.team_name)}
       <div class="grow">${playerLink(r.player_id, r.player_name)}${showTeam ? `<div class="muted">${esc(r.team_name)}</div>` : ""}</div>
-      <span class="muted" title="Ассисты">${r.assists} A</span>
       <span class="num" title="Голы">${r.goals} ⚽</span>
     </div>`).join("");
 }
 
 // ------------------------------------------------------------------ pages
+async function featuredMatch() {
+  const [live, upcoming, finished] = await Promise.all([
+    api("/matches?status=live&newest_first=true&limit=1"),
+    api(`/matches?status=scheduled&date_from=${encodeURIComponent(new Date().toISOString())}&limit=1`),
+    api("/matches?status=finished&newest_first=true&limit=1"),
+  ]);
+  return live[0] || upcoming[0] || finished[0];
+}
+
+function featuredCard(m, tournaments) {
+  if (!m) return "";
+  const tournament = tournaments.find((t) => t.id === m.tournament_id);
+  const competition = tournament ? `${sideName(tournament)} ${tournament.season}` : "";
+  const context = [competition, m.stage || m.group_name || m.leg ? matchLabel(m) : ""].filter(Boolean).join(" · ");
+  const scheduled = m.status === "scheduled";
+  const kickoff = new Date(m.kickoff + "Z"); // The matches API returns naive UTC datetimes.
+  const date = scheduled
+    ? kickoff.toLocaleString("ru-RU", { timeZone: "Asia/Almaty", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) + " (Алматы)"
+    : fmtDay(m.kickoff);
+  const status = { live: "LIVE", scheduled: "Ближайший матч", finished: "Последний результат" }[m.status];
+  const pens = m.home_penalties != null && m.away_penalties != null
+    ? `<small>пен. ${m.home_penalties} : ${m.away_penalties}</small>` : "";
+  return html`<div class="featured-entry">${favoriteButton(m)}<a class="featured-match" href="#/match/${m.id}">
+    <div class="featured-meta"><strong class="featured-status ${m.status}">${status}</strong><span>${esc(context)}</span></div>
+    <div class="featured-fixture">
+      <div class="featured-team">${badge(m.home_team_name)}<strong>${esc(m.home_team_name)}</strong></div>
+      <div class="featured-score">${scheduled ? "– : –" : `${m.home_score} : ${m.away_score}`}${pens}</div>
+      <div class="featured-team">${badge(m.away_team_name)}<strong>${esc(m.away_team_name)}</strong></div>
+    </div>
+    <div class="featured-footer"><span>${esc(date)}</span><b>${scheduled ? "О матче" : "Обзор матча"} →</b></div>
+  </a></div>`;
+}
+
 async function pageHome() {
-  const [latest, scorers, tournaments] = await Promise.all([
+  const [latest, scorers, tournaments, featured] = await Promise.all([
     api("/matches?newest_first=true&limit=40"),
     api("/stats/top-scorers?limit=10"),
     cached("/tournaments"),
+    featuredMatch(),
   ]);
   const finals = await api("/matches?stage=Final&limit=100");
   const leagues = tournaments.filter((t) => t.name.includes("League"));
@@ -219,8 +322,7 @@ async function pageHome() {
       ${teamLink(champ[0], champ[1])}
     </div>`).join("");
   view.innerHTML = html`
-    <div class="hero">${badge("SDU Score", "lg")}<div><h1>SDU Score</h1>
-      <div class="sub">Результаты, таблицы и статистика студенческого футбола SDU · ${tournaments.length} турниров</div></div></div>
+    <div id="featured">${featuredCard(featured, tournaments)}</div>
     <div class="grid-2">
       <div>${card("Последние матчи", matchesByDay(latest))}</div>
       <div>
@@ -228,6 +330,21 @@ async function pageHome() {
         ${card("Чемпионы", champsHtml || empty("Нет данных"))}
       </div>
     </div>`;
+  if (featured?.status === "live") {
+    const slot = view.querySelector("#featured");
+    async function refreshFeatured() {
+      if (!slot.isConnected) return;
+      try {
+        const match = await featuredMatch();
+        if (!slot.isConnected) return;
+        const markup = featuredCard(match, tournaments);
+        if (slot.innerHTML !== markup) slot.innerHTML = markup;
+        if (match?.status !== "live") return;
+      } catch (_) { /* Keep the last score until the next update. */ }
+      if (slot.isConnected) liveTimer = setTimeout(refreshFeatured, 20000);
+    }
+    liveTimer = setTimeout(refreshFeatured, 20000);
+  }
 }
 
 function short(t) {
@@ -444,7 +561,7 @@ async function pageMatch(id) {
   view.innerHTML = html`
     <section class="card">
       <div class="card-head"><a href="#/tournament/${m.tournament_id}">${esc(tournament ? `${tournament.name} ${tournament.season}` : "Турнир")}</a>
-        <small>${esc(matchLabel(m))} · ${fmtDay(m.kickoff)}${fmtTime(m.kickoff) ? `, ${fmtTime(m.kickoff)}` : ""} · ${esc(m.venue)}</small></div>
+        <small>${esc(matchLabel(m))} · ${fmtDay(m.kickoff)}${fmtTime(m.kickoff) ? `, ${fmtTime(m.kickoff)}` : ""} · ${esc(m.venue)}</small>${favoriteButton(m)}</div>
       <div class="scoreboard">
         <a class="side" href="#/team/${m.home_team_id}">${badge(m.home_team_name, "xl")}${esc(m.home_team_name)}</a>
         <div><div class="big">${m.status === "scheduled" ? "– : –" : `${m.home_score} : ${m.away_score}`}</div>
@@ -603,7 +720,26 @@ async function pagePlayer(id) {
 
 async function pageTeams() {
   const teams = await cached("/teams");
-  view.innerHTML = card("Команды", `<div class="team-grid">${teams.map((t) => `<a href="#/team/${t.id}">${badge(t.name)}<span>${esc(t.name)}</span></a>`).join("")}</div>`, `${teams.length}`);
+  view.innerHTML = card("Команды", html`
+    <div class="team-filter">
+      <input id="team-filter" type="search" aria-label="Поиск команды по названию"
+        placeholder="Поиск команды по названию…" aria-controls="team-results">
+    </div>
+    <div id="team-results"></div>`, '<span id="team-count" aria-live="polite"></span>');
+  const input = view.querySelector("#team-filter");
+  const results = view.querySelector("#team-results");
+  const count = view.querySelector("#team-count");
+
+  function filterTeams() {
+    const query = input.value.trim().toLowerCase();
+    const matches = teams.filter((team) => team.name.toLowerCase().includes(query));
+    count.textContent = query ? `${matches.length} из ${teams.length}` : String(teams.length);
+    results.innerHTML = matches.length
+      ? `<div class="team-grid">${matches.map((t) => teamLink(t.id, t.name)).join("")}</div>`
+      : empty(query ? "Команды не найдены" : "Команд пока нет");
+  }
+  input.addEventListener("input", filterTeams);
+  filterTeams();
 }
 
 // ------------------------------------------------------------------ accounts: forms
@@ -912,7 +1048,8 @@ function renderAccountNav() {
   const box = document.getElementById("account-nav");
   if (!box) return;
   if (!currentUser) {
-    box.innerHTML = `<a class="btn" href="#/login">Войти</a><a class="btn primary" href="#/register">Регистрация</a>`;
+    box.innerHTML = `<a class="header-button login-link" href="#/login">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M3 21v-2c0-4 4-6 9-6s9 2 9 6v2Z"/></svg>Войти</a>`;
     return;
   }
   box.innerHTML = html`<a class="user-chip" href="#/account" title="Мой аккаунт">${badge(currentUser.username)}
@@ -946,6 +1083,33 @@ function markSidebar(tid) {
 
 const search = document.getElementById("search");
 const results = document.getElementById("search-results");
+const themeSwitch = document.getElementById("dark-mode");
+themeSwitch.checked = document.documentElement.dataset.theme !== "light";
+themeSwitch.addEventListener("change", () => {
+  const theme = themeSwitch.checked ? "dark" : "light";
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("sdu_score_theme", theme); } catch (_) { /* Keep this tab's choice. */ }
+});
+
+const headerPanels = document.querySelectorAll(".header-actions details");
+const searchPanel = search.closest("details");
+searchPanel.addEventListener("toggle", () => {
+  if (searchPanel.open) search.focus();
+});
+document.addEventListener("click", (event) => {
+  for (const panel of headerPanels) {
+    if (!panel.contains(event.target) || event.target.closest("a")) panel.open = false;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  for (const panel of headerPanels) {
+    if (panel.open) {
+      panel.open = false;
+      panel.querySelector("summary").focus();
+    }
+  }
+});
 let searchTimer;
 search.addEventListener("input", () => {
   clearTimeout(searchTimer);
@@ -963,7 +1127,6 @@ search.addEventListener("input", () => {
     results.hidden = false;
   }, 250);
 });
-document.addEventListener("click", (e) => { if (!e.target.closest(".search")) results.hidden = true; });
 results.addEventListener("click", () => { results.hidden = true; search.value = ""; });
 
 const routes = [
@@ -973,12 +1136,14 @@ const routes = [
   [/^#\/match\/(\d+)$/, pageMatch],
   [/^#\/team\/(\d+)$/, pageTeam],
   [/^#\/teams$/, pageTeams],
+  [/^#\/favorites$/, pageFavorites],
   [/^#\/player\/(\d+)$/, pagePlayer],
   [/^#\/login$/, pageLogin],
   [/^#\/register$/, pageRegister],
   [/^#\/account$/, pageAccount],
 ];
 async function router() {
+  for (const panel of headerPanels) panel.open = false;
   clearTimeout(liveTimer);
   const hash = location.hash || "#/";
   document.querySelectorAll(".topnav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === hash));
