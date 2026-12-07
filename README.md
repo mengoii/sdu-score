@@ -66,6 +66,13 @@ same variable in the service environment when deploying this version. Set
 `GEMINI_MODEL` to override the default `gemini-3.1-flash-lite`. The backend
 sends the question and selected public football records to Google.
 
+Every question can cost Gemini calls, so both assistant endpoints are rate-limited
+(`app/rate_limit.py`, answer `429` with a `Retry-After` header): 5 questions per minute
+and 30 per day for each visitor IP, and 300 per day for the whole site. A visitor can fake
+their IP behind the proxy, so the site-wide cap is the real protection of the quota.
+Change the numbers with `ASSISTANT_PER_MINUTE`, `ASSISTANT_PER_DAY` and
+`ASSISTANT_SITE_PER_DAY`. The counters live in memory and reset when the server restarts.
+
 ## Google sign-in
 
 To enable the Google button on the login and registration pages, create a **Web application** OAuth client for SDU Score. Add `http://localhost`, `http://localhost:8000`, and your production URL (currently `https://sdu-score.onrender.com`) to its authorized JavaScript origins. Use `http://localhost:8000` for local Google sign-in. [Google setup guide](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)

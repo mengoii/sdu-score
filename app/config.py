@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     gemini_api_key: SecretStr = SecretStr("")
     gemini_model: str = "gemini-3.1-flash-lite"
+    # AI assistant limits (every question can cost Gemini calls): per visitor IP, and for the whole site.
+    assistant_per_minute: int = 5
+    assistant_per_day: int = 30
+    assistant_site_per_day: int = 300
 
     # First administrator, created on startup if missing (python -m app.bootstrap). Empty: skip.
     admin_username: str = ""

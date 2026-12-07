@@ -55,6 +55,17 @@ class ForbiddenError(AppError):
     code = "forbidden"
 
 
+class TooManyRequestsError(AppError):
+    """A rate limit was reached; `retry_after` (seconds) is sent in the Retry-After header."""
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    code = "rate_limited"
+
+    def __init__(self, message: str, retry_after: int):
+        super().__init__(message, {"retry_after_seconds": retry_after})
+        self.headers = {"Retry-After": str(retry_after)}
+
+
 def _error_body(code: str, message: str, details: Any = None) -> dict:
     body: dict[str, Any] = {"code": code, "message": message}
     if details is not None:

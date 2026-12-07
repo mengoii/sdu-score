@@ -4,9 +4,16 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.deps import get_store
+from app.rate_limit import assistant_rate_limit
 from app.services.assistant import answer_question, match_preview
 
-router = APIRouter(prefix="/assistant", tags=["Football assistant"])
+# Every question can cost paid Gemini calls, so both endpoints share one rate limit (app/rate_limit.py).
+router = APIRouter(
+    prefix="/assistant",
+    tags=["Football assistant"],
+    dependencies=[Depends(assistant_rate_limit)],
+    responses={429: {"description": "Too many questions from this visitor, or the site's daily limit is used up"}},
+)
 
 
 class MatchQuestion(BaseModel):

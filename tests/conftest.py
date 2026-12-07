@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
+from app import rate_limit
 from app.config import settings
 from app.db.base import Base
 from app.db.session import get_db
@@ -34,6 +35,12 @@ TEST_DATABASE_URL = settings.test_database_url  # from the environment or .env
 def _require_test_database():
     if not TEST_DATABASE_URL:
         pytest.skip("TEST_DATABASE_URL is not set (see .env.example)")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """Every test starts with empty assistant rate-limit counters."""
+    rate_limit.reset()
 
 
 @pytest.fixture(scope="session")

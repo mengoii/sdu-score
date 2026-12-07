@@ -166,3 +166,59 @@ def test_preview_only_uses_completed_matches_before_kickoff(client, monkeypatch,
     assert r.status_code == 200
     assert r.json()["answer"] == "Предматчевый обзор."
     assert {source["href"] for source in r.json()["sources"]} == {f"#/match/{i}" for i in range(1, 5)}
+
+
+def _limited_setup(monkeypatch, **limits):
+    """No Gemini key (an allowed question answers 503 without any network call) and a controllable clock."""
+    from app import rate_limit
+
+    now = [1000.0]
+    monkeypatch.setattr(rate_limit, "clock", lambda: now[0])
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr(""))
+    for name, value in limits.items():
+        monkeypatch.setattr(settings, name, value)
+    return now
+
+
+def test_assistant_limit_per_visitor_per_minute(client, monkeypatch):
+    now = _limited_setup(monkeypatch, assistant_per_minute=5)
+    question = {"question": "Кто лучший бомбардир?"}
+    for _ in range(5):
+        assert client.post("/assistant/ask", json=question).status_code == 503  # allowed, just not configured
+    blocked = client.post("/assistant/ask", json=question)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "rate_limited"
+    assert "Слишком много вопросов" in blocked.json()["error"]["message"]
+    assert 1 <= int(blocked.headers["Retry-After"]) <= 60
+    # the match preview shares the same limit
+    assert client.post("/assistant/matches/5/preview").status_code == 429
+
+    now[0] += 61  # a minute later the visitor may ask again
+    assert client.post("/assistant/ask", json=question).status_code == 503
+
+
+def test_assistant_limit_per_visitor_per_day(client, monkeypatch):
+    now = _limited_setup(monkeypatch, assistant_per_minute=100, assistant_per_day=3)
+    question = {"question": "Кто лучший бомбардир?"}
+    for _ in range(3):
+        assert client.post("/assistant/ask", json=question).status_code == 503
+        now[0] += 120
+    blocked = client.post("/assistant/ask", json=question)
+    assert blocked.status_code == 429 and int(blocked.headers["Retry-After"]) > 3600
+    assert "ч." in blocked.json()["error"]["message"]
+
+
+def test_assistant_daily_limit_for_the_whole_site(client, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    _limited_setup(monkeypatch, assistant_site_per_day=2)
+    question = {"question": "Кто лучший бомбардир?"}
+    visitors = [TestClient(app, client=(f"10.0.0.{n}", 50000)) for n in (1, 2, 3)]
+    assert visitors[0].post("/assistant/ask", json=question).status_code == 503
+    assert visitors[1].post("/assistant/ask", json=question).status_code == 503
+    # a new IP does not help: the site-wide cap protects the Gemini quota
+    blocked = visitors[2].post("/assistant/ask", json=question)
+    assert blocked.status_code == 429
+    assert "Дневной лимит" in blocked.json()["error"]["message"]
