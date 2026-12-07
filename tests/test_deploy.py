@@ -67,6 +67,14 @@ def test_website_answers_head_requests(client):
     assert client.get("/").headers["cache-control"] == "no-cache"
 
 
+def test_privacy_policy_page_is_public_and_linked(client):
+    """Google needs a public privacy policy URL before Google sign-in can be published for everyone."""
+    page = client.get("/static/privacy.html")
+    assert page.status_code == 200
+    assert "Политика конфиденциальности" in page.text
+    assert 'href="/static/privacy.html"' in client.get("/").text  # footer link
+
+
 def test_bootstrap_skips_import_when_matches_exist(session_factory, capsys):
     with session_factory() as session:  # the seed already created matches
         bootstrap.import_history(session)

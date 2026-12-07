@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Политика конфиденциальности · SDU Score</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚽</text></svg>">
+  <script>
+    try {
+      if (localStorage.getItem("sdu_score_theme") === "dark") document.documentElement.dataset.theme = "dark";
+    } catch (_) { /* Use the default theme when storage is unavailable. */ }
+  </script>
+  <link rel="stylesheet" href="/static/app.css?v=31">
+  <style>
+    /* This page is plain text: keep lines short and give the headings room. No sidebar here, so one column. */
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .policy { max-width: 760px; margin: 0 auto; padding: 8px 24px 20px; line-height: 1.65; }
+    .policy h1 { font-size: 24px; margin: 18px 0 2px; }
+    .policy h2 { font-size: 17px; margin: 24px 0 6px; }
+    .policy ul { padding-left: 20px; margin: 6px 0; }
+    .policy a { color: var(--link); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <!-- Linked from the site footer and from the Google sign-in consent screen. Keep it true to what the code does. -->
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="SDU Score — главная">
+      <img src="/static/sdu-score-logo.png" alt="SDU Score" width="1280" height="426">
+    </a>
+  </header>
+
+  <div class="layout">
+    <main class="view">
+      <article class="card policy">
+        <h1>Политика конфиденциальности</h1>
+        <p class="muted">Обновлено 7 декабря 2026 г.</p>
+
+        <p>SDU Score — учебный проект студентов SDU: сайт с результатами и статистикой турниров
+          SDU Football Association. Смотреть матчи, команды и игроков можно без регистрации.
+          Здесь описано, какие данные сайт хранит, если вы создаёте аккаунт или пользуетесь ИИ-помощником.</p>
+
+        <h2>Какие данные мы храним</h2>
+        <ul>
+          <li><strong>Аккаунт:</strong> email, логин, имя (если указано), роль и дата регистрации.
+            Пароль хранится только в виде хеша (Argon2), сам пароль мы не знаем.</li>
+          <li><strong>Вход через Google:</strong> Google передаёт нам идентификатор вашего аккаунта Google,
+            подтверждённый email и имя. Мы сохраняем их, чтобы узнать вас при следующем входе.
+            Доступа к вашей почте, контактам, файлам и другим данным Google у сайта нет.</li>
+          <li><strong>Избранное:</strong> какие матчи вы добавили в избранное и когда.</li>
+          <li><strong>В вашем браузере</strong> (localStorage): токен входа, который действует 60 минут,
+            и выбранная тема оформления.</li>
+        </ul>
+
+        <h2>ИИ-помощник</h2>
+        <p>Вопрос, который вы задаёте ИИ-помощнику, вместе с данными о матчах с этого сайта отправляется
+          в Google Gemini API, чтобы получить ответ. Мы не сохраняем вопросы и ответы в базе данных.
+          Сайт использует бесплатный тариф Gemini API, поэтому по
+          <a href="https://ai.google.dev/gemini-api/terms" rel="noopener">условиям Google</a>
+          отправленный текст может использоваться Google для улучшения своих продуктов.
+          Пожалуйста, не пишите в вопросах личные данные.</p>
+        <p>Чтобы ограничить число вопросов, сервер в течение суток помнит, сколько вопросов пришло
+          с вашего IP-адреса. Эти счётчики хранятся только в памяти и пропадают при перезапуске сервера.</p>
+
+        <h2>Технические данные</h2>
+        <p>Сайт и база данных размещены на хостинге <a href="https://render.com/privacy" rel="noopener">Render</a>
+          (Франкфурт, Германия). Render ведёт стандартные журналы запросов: IP-адрес, время и адрес страницы.</p>
+
+        <h2>Кому передаются данные</h2>
+        <p>Мы не продаём и не передаём ваши данные другим людям или компаниям. Исключение — сервисы,
+          без которых сайт не работает: Render (хостинг и база данных) и Google (вход через Google
+          и ИИ-помощник).</p>
+
+        <h2>Как удалить данные</h2>
+        <ul>
+          <li>Матчи из избранного можно убрать на странице <a href="/#/favorites">«Избранное»</a>.</li>
+          <li>Чтобы удалить аккаунт, напишите администраторам проекта через
+            <a href="https://github.com/mengoii/sdu-score/issues" rel="noopener">GitHub</a>.</li>
+          <li>Доступ сайта к аккаунту Google можно отозвать в
+            <a href="https://myaccount.google.com/connections" rel="noopener">настройках Google</a>.</li>
+        </ul>
+
+        <h2>Контакты</h2>
+        <p>Вопросы о данных и о сайте: <a href="https://github.com/mengoii/sdu-score/issues" rel="noopener">github.com/mengoii/sdu-score</a>.</p>
+      </article>
+    </main>
+  </div>
+
+  <footer class="footer">SDU Score · <a href="/">На главную</a></footer>
+</body>
+</html>
