@@ -439,6 +439,14 @@ form.form .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(1
 .card-sub { padding: 8px 18px; font-size: 12px; font-weight: 700; color: var(--muted); background: var(--stripe);
   border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 td.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+/* profile photos and the account page */
+.badge.avatar { object-fit: cover; background: var(--panel-2); }
+.profile-photo { display: flex; align-items: center; gap: 14px; padding: 16px 18px 0; }
+.profile-photo .grow { flex: 1; min-width: 0; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.user-cell { display: flex; align-items: center; gap: 10px; }
+.role-select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+  color: var(--text); font: inherit; font-size: 12px; }
 .fixture-actions { justify-content: center; }
 
 /* ------------------------------------------------------------------ loading skeletons, toasts, dialogs */

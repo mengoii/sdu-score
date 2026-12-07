@@ -45,6 +45,7 @@ class SqlStore:
     def __init__(self, session: Session):
         self.session = session
         self.users = SqlTable(session, models.User)
+        self.avatars = SqlTable(session, models.UserAvatar)  # keyed by user_id
         self.faculties = SqlTable(session, models.Faculty)
         self.teams = SqlTable(session, models.Team)
         self.players = SqlTable(session, models.Player)

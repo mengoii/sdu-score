@@ -26,8 +26,8 @@ def _check_unique(store, email: str, username: str) -> None:
         raise ConflictError(f"Username '{username}' is already taken")
 
 
-def create_user(store, data: RegisterRequest, role: UserRole = UserRole.USER):
-    """Hash the password and store the account. Self-registration always uses the regular role."""
+def create_user(store, data: RegisterRequest, role: UserRole = UserRole.VIEWER):
+    """Hash the password and store the account. Self-registration always creates a viewer."""
     _check_unique(store, data.email, data.username)
     user = store.users.add(
         email=data.email,
@@ -42,7 +42,7 @@ def create_user(store, data: RegisterRequest, role: UserRole = UserRole.USER):
 
 
 def register(store, data: RegisterRequest):
-    return create_user(store, data, role=UserRole.USER)
+    return create_user(store, data, role=UserRole.VIEWER)
 
 
 def authenticate(store, login: str, password: str):
@@ -100,7 +100,7 @@ def google_login(store, credential: str) -> dict:
         user = store.users.add(
             email=email, google_subject=subject, username=f"{prefix}_{secrets.token_hex(6)}",
             full_name=(claims.get("name") or "")[:100] or None,
-            hashed_password=hash_password(secrets.token_urlsafe(48)), role=UserRole.USER, is_active=True,
+            hashed_password=hash_password(secrets.token_urlsafe(48)), role=UserRole.VIEWER, is_active=True,
         )
         store.commit()
     except IntegrityError:

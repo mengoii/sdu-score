@@ -2,7 +2,8 @@ from enum import StrEnum
 
 
 class UserRole(StrEnum):
-    USER = "user"  # a team manager: manages the teams they own
+    VIEWER = "viewer"  # a spectator: reads everything, keeps favourites; every new account starts here
+    MANAGER = "manager"  # a team manager (an admin gives this role): creates one team, manages the teams they own
     ADMIN = "admin"  # league organiser: manages everything
 
 

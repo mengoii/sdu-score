@@ -14,6 +14,12 @@ FullName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2,
 Password = Annotated[str, Field(min_length=8, max_length=128)]
 
 
+def _strong_password(value: str) -> str:
+    if not any(c.isalpha() for c in value) or not any(c.isdigit() for c in value):
+        raise ValueError("Password must contain at least one letter and one digit")
+    return value
+
+
 class RegisterRequest(BaseModel):
     # Unknown fields are rejected, so nobody can sign up with {"role": "admin"}.
     model_config = ConfigDict(extra="forbid")
@@ -31,9 +37,7 @@ class RegisterRequest(BaseModel):
     @field_validator("password")
     @classmethod
     def strong_enough(cls, value: str) -> str:
-        if not any(c.isalpha() for c in value) or not any(c.isdigit() for c in value):
-            raise ValueError("Password must contain at least one letter and one digit")
-        return value
+        return _strong_password(value)
 
 
 class LoginForm(BaseModel):
@@ -55,6 +59,10 @@ class UserRead(ORMModel):
     role: UserRole
     is_active: bool
     created_at: datetime
+    google_account: bool = Field(description="Created with Google sign-in: logs in with Google, not a password")
+    avatar_updated_at: datetime | None = Field(
+        description="When the profile photo last changed (null: no photo). Photo: GET /users/{id}/avatar"
+    )
 
 
 class UserProfile(UserRead):
@@ -76,3 +84,24 @@ class UserAdminUpdate(BaseModel):
     role: UserRole | None = None
     is_active: bool | None = Field(default=None, description="false blocks login and invalidates the user's tokens")
     full_name: FullName | None = None
+
+
+class ProfileUpdate(BaseModel):
+    """What users can change in their own profile. Email, role and status are not here on purpose."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: Username | None = Field(default=None, examples=["aibek"])
+    full_name: FullName | None = Field(default=None, examples=["Aibek Serikov"], description="null clears the name")
+
+
+class PasswordChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: Password = Field(description="8-128 characters with at least one letter and one digit")
+
+    @field_validator("new_password")
+    @classmethod
+    def strong_enough(cls, value: str) -> str:
+        return _strong_password(value)

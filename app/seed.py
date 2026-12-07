@@ -24,8 +24,8 @@ from app.services import auth, events, faculties, matches, players, teams, tourn
 # (username, email, password, full name, role). Demo values for local development only.
 DEMO_USERS = [
     ("admin", "admin@sdu.edu.kz", "Admin2026", "League Organiser", UserRole.ADMIN),
-    ("aidar", "aidar@sdu.edu.kz", "Eagles2026", "Aidar Nurlanov", UserRole.USER),
-    ("dana", "dana@sdu.edu.kz", "Bulls2026", "Dana Abenova", UserRole.USER),
+    ("aidar", "aidar@sdu.edu.kz", "Eagles2026", "Aidar Nurlanov", UserRole.MANAGER),
+    ("dana", "dana@sdu.edu.kz", "Bulls2026", "Dana Abenova", UserRole.MANAGER),
 ]
 FACULTIES = [
     ("Engineering and Natural Sciences", "ENS"),

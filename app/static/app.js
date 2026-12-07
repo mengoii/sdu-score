@@ -24,12 +24,14 @@ function clearSession() {
   currentUser = null;
   favoriteRequest = null;
   favorites.clear();
+  forgetAvatars();
   renderStars();
   try { localStorage.removeItem(TOKEN_KEY); } catch (_) { /* nothing stored */ }
   renderAccountNav();
 }
 const isAdmin = () => currentUser?.role === "admin";
-const canManageTeam = (team) => !!currentUser && (isAdmin() || team.owner_id === currentUser.id);
+// Same rule as the API: admins manage every team, a manager the teams they own (a viewer none).
+const canManageTeam = (team) => !!currentUser && (isAdmin() || (currentUser.role === "manager" && team.owner_id === currentUser.id));
 
 // ------------------------------------------------------------------ helpers
 const STATUS_TEXT = { 400: "Нарушено правило", 401: "Нужно войти", 403: "Нет доступа", 404: "Не найдено", 409: "Конфликт",
@@ -50,14 +52,16 @@ class ApiError extends Error {
   }
 }
 
-/** Calls the REST API. Sends the JWT when logged in; `json` for JSON bodies, `form` for form data (login). */
-async function api(path, { method = "GET", json, form } = {}) {
+/** Calls the REST API. Sends the JWT when logged in; `json` for JSON bodies, `form` for form data (login),
+ *  `upload` for a FormData with a file (the browser then sets the multipart Content-Type itself). */
+async function api(path, { method = "GET", json, form, upload } = {}) {
   const headers = { Accept: "application/json" };
   const token = authToken;
   if (token) headers.Authorization = `Bearer ${token}`;
   let body;
   if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
   if (form) body = new URLSearchParams(form);
+  if (upload) body = upload;
   let res;
   try { res = await fetch(path, { method, headers, body }); }
   catch (_) { throw new Error(OFFLINE_TEXT); }  // network error: offline, or the server is still starting
@@ -88,6 +92,51 @@ function teamInitials(name) {
 }
 function badge(name, size = "") {
   return `<span class="badge ${size}" style="background:hsl(${hue(name)} 55% 38%)">${esc(teamInitials(name))}</span>`;
+}
+
+// ------------------------------------------------------------------ profile photos
+// Photos are private (yours, or anyone's for admins), so <img src> can't load them directly: the browser
+// would not send the JWT. We fetch them with the token and show them through a temporary blob: URL.
+const avatarUrls = new Map();  // "userId:avatar_updated_at" -> Promise<blob URL | null>
+let avatarSeq = 0;
+function avatarUrl(user) {
+  if (!user?.avatar_updated_at || !authToken) return Promise.resolve(null);
+  const key = `${user.id}:${user.avatar_updated_at}`;
+  if (!avatarUrls.has(key)) {
+    avatarUrls.set(key, fetch(`/users/${user.id}/avatar`, { headers: { Authorization: `Bearer ${authToken}` } })
+      .then(async (res) => (res.ok ? URL.createObjectURL(await res.blob()) : null))
+      .catch(() => null));
+  }
+  return avatarUrls.get(key);
+}
+function forgetAvatars() {
+  for (const url of avatarUrls.values()) url.then((u) => u && URL.revokeObjectURL(u));
+  avatarUrls.clear();
+}
+/** The user's photo; their initials until it loads, and when they have no photo. */
+function userAvatar(user, size = "") {
+  const id = `avatar-${++avatarSeq}`;
+  avatarUrl(user).then((url) => {
+    const slot = document.getElementById(id);
+    if (url && slot) slot.replaceWith(Object.assign(new Image(), { className: `badge avatar ${size}`, src: url, alt: "" }));
+  });
+  return badge(user.username, size).replace('<span class="badge', `<span id="${id}" class="badge`);
+}
+/** Crops a photo to a square and shrinks it to a 256x256 JPEG (about 20 KB) before it is uploaded. */
+async function shrinkPhoto(file) {
+  let image;
+  try { image = await createImageBitmap(file); }
+  catch (_) { throw new Error("Не удалось открыть картинку. Выберите фото JPEG, PNG или WebP."); }
+  const size = 256, side = Math.min(image.width, image.height);
+  const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";  // JPEG has no transparency: transparent pixels become white, not black
+  ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, size, size);
+  image.close?.();
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+  if (!blob) throw new Error("Не удалось обработать фото");
+  return blob;
 }
 // Teams in the supplied crest sheet, in reading order.
 const crestTeams = [
@@ -1326,6 +1375,8 @@ async function pageRegister() {
       <label>Пароль<input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
       <label>Повторите пароль<input name="password2" type="password" autocomplete="new-password" required></label>
       <div class="hint">Минимум 8 символов, хотя бы одна буква и одна цифра.</div>
+      <div class="hint">Новый аккаунт — «Зритель»: смотрите все матчи и сохраняйте избранное.
+        Менеджером команды вас может сделать администратор.</div>
       <div class="alert" hidden></div>
       <button class="btn primary" type="submit">Создать аккаунт</button>
       <div class="muted">Уже есть аккаунт? <a class="link" href="#/login">Войти</a></div>
@@ -1339,8 +1390,14 @@ async function pageRegister() {
   });
 }
 
-const ROLE_RU = { admin: "Администратор", user: "Менеджер команды" };
-const rolePill = (role) => `<span class="pill ${role === "admin" ? "admin" : ""}">${ROLE_RU[role] || esc(role)}</span>`;
+const ROLES = ["viewer", "manager", "admin"];
+const ROLE_RU = { viewer: "Зритель", manager: "Менеджер команды", admin: "Администратор" };
+const rolePill = (role) => `<span class="pill ${role === "admin" ? "admin" : role === "manager" ? "upcoming" : ""}">${ROLE_RU[role] || esc(role)}</span>`;
+const RIGHTS_RU = {
+  admin: "Полный доступ: факультеты, турниры, расписание, live-события, команды и их менеджеры, роли и блокировка пользователей.",
+  manager: "Вы можете создать одну свою команду (или получить её от администратора), менять её данные и состав и подавать заявки на турниры.",
+  viewer: "Вы можете смотреть все матчи, турниры, команды и игроков и добавлять матчи в избранное. Чтобы вести свою команду, попросите администратора сделать вас менеджером.",
+};
 
 async function pageAccount() {
   if (!authToken) { location.hash = "#/login"; return; }
@@ -1348,47 +1405,31 @@ async function pageAccount() {
   currentUser = me;
   renderAccountNav();
   const admin = me.role === "admin";
+  const manager = me.role === "manager";
   const [faculties, users] = await Promise.all([cached("/faculties"), admin ? api("/users") : []]);
-  const rights = admin
-    ? "Полный доступ: факультеты, турниры, расписание, live-события, создание и удаление команд, назначение менеджеров, аккаунты пользователей."
-    : "Вы можете управлять только командами, которые вам назначил администратор: состав, данные команды, заявка на турнир.";
   const teams = me.teams.length
-    ? me.teams.map((t) => `<a class="list-row" href="#/team/${t.id}">${teamBadge(t.name)}<div class="grow">${esc(t.name)}</div><span class="muted">управлять →</span></a>`).join("")
-    : empty(admin ? "Вы не менеджер ни одной команды (как администратор вы управляете всеми)" : "Вам пока не назначена ни одна команда");
-  const newTeam = admin
-    ? card("Новая команда", html`<form class="form" id="team-form">
-        <label>Название<input name="name" required minlength="2" maxlength="60"></label>
-        <div class="row">
-          <label>Факультет<select name="faculty_id"><option value="">—</option>
-            ${faculties.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("")}</select></label>
-          <label>Тренер<input name="coach_name" maxlength="60"></label>
-        </div>
-        <label>Менеджер команды${managerSelect(users)}</label>
-        <div class="alert" hidden></div>
-        <button class="btn primary" type="submit">Создать команду</button>
-        <div class="hint">Менеджер сможет менять данные команды, её состав и заявки на турниры.</div>
-      </form>`)
-    : card("Как получить команду", html`<div class="pad">
-        Команды создаёт <b>администратор</b>. Если вы капитан или менеджер команды, попросите администратора
-        создать её и назначить вас менеджером — после этого она появится в «Мои команды», и вы сможете
-        управлять составом.</div>`);
+    ? me.teams.map((t) => `<a class="list-row" href="#/team/${t.id}">${teamBadge(t.name)}<div class="grow">${esc(t.name)}</div><span class="muted">${admin || manager ? "управлять →" : "открыть →"}</span></a>`).join("")
+    : empty(admin ? "Вы не менеджер ни одной команды (как администратор вы управляете всеми)"
+      : manager ? "У вас пока нет команды — создайте её ниже" : "Зрители не управляют командами");
+  let teamTools = "";
+  if (admin) teamTools = card("Новая команда", teamForm(faculties, managerSelect(users)));
+  else if (manager && !me.teams.length) teamTools = card("Создать свою команду", teamForm(faculties));
+  else if (!manager) teamTools = card("Как стать менеджером команды", html`<div class="pad">
+      Менеджер создаёт свою команду, ведёт её состав и подаёт заявки на турниры. Эту роль даёт
+      <b>администратор</b>: попросите его сделать вас менеджером — после этого здесь появится форма
+      «Создать свою команду».</div>`);
   view.innerHTML = html`
-    <div class="hero">${badge(me.username, "lg")}<div><h1>${esc(me.full_name || me.username)}</h1>
+    <div class="hero">${userAvatar(me, "lg")}<div><h1>${esc(me.full_name || me.username)}</h1>
       <div class="sub">@${esc(me.username)} · ${esc(me.email)} · ${rolePill(me.role)}</div></div>
       <button class="btn ghost push" id="logout-btn">Выйти</button></div>
     <div class="grid-2">
       <div>
         ${card("Мои команды", teams, `${me.teams.length}`)}
-        ${newTeam}
+        ${teamTools}
       </div>
       <div>
-        ${card("Профиль", html`<div class="kv">
-            <div class="muted">Логин</div><div>${esc(me.username)}</div>
-            <div class="muted">Email</div><div>${esc(me.email)}</div>
-            <div class="muted">Имя</div><div>${esc(me.full_name || "—")}</div>
-            <div class="muted">Роль</div><div>${rolePill(me.role)}</div>
-            <div class="muted">С нами с</div><div>${fmtDay(me.created_at)}</div>
-          </div><div class="pad muted">${rights}</div>`)}
+        ${profileCard(me)}
+        ${passwordCard(me)}
       </div>
     </div>
     ${admin ? usersCard(me, users) : ""}
@@ -1396,8 +1437,8 @@ async function pageAccount() {
 
   view.querySelector("#logout-btn").onclick = logout;
   if (admin) wireFaculties();
-  const teamForm = view.querySelector("#team-form");
-  if (teamForm) onSubmit(teamForm, async (data) => {
+  const teamFormEl = view.querySelector("#team-form");
+  if (teamFormEl) onSubmit(teamFormEl, async (data) => {
     const body = compact(data);
     for (const key of ["faculty_id", "owner_id"]) if (body[key]) body[key] = Number(body[key]);
     const team = await api("/teams", { method: "POST", json: body });
@@ -1405,44 +1446,144 @@ async function pageAccount() {
     toast(`Команда «${team.name}» создана`);
     location.hash = `#/team/${team.id}`;
   });
+  wireProfile(me);
   wireUserActions();
 }
 
+function teamForm(faculties, ownerSelect = "") {
+  return html`<form class="form" id="team-form">
+    <label>Название<input name="name" required minlength="2" maxlength="60"></label>
+    <div class="row">
+      <label>Факультет<select name="faculty_id"><option value="">—</option>
+        ${faculties.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("")}</select></label>
+      <label>Тренер<input name="coach_name" maxlength="60"></label>
+    </div>
+    ${ownerSelect ? `<label>Менеджер команды${ownerSelect}</label>` : ""}
+    <div class="alert" hidden></div>
+    <button class="btn primary" type="submit">Создать команду</button>
+    <div class="hint">${ownerSelect
+      ? "Менеджер сможет менять данные команды, её состав и заявки на турниры. Команду можно дать только менеджеру."
+      : "У менеджера может быть только одна команда — вы станете её менеджером."}</div>
+  </form>`;
+}
+
+function profileCard(me) {
+  return card("Профиль", html`
+    <div class="profile-photo">${userAvatar(me, "xl")}
+      <div class="grow"><b>Фото профиля</b>
+        <div class="hint">JPEG, PNG или WebP — мы обрежем его до квадрата 256×256. Фото видите только вы и администраторы.</div>
+        <div class="row-actions">
+          <label class="btn small">Загрузить фото<input type="file" id="avatar-input" accept="image/jpeg,image/png,image/webp" hidden></label>
+          ${me.avatar_updated_at ? '<button class="btn small danger" type="button" id="avatar-remove">Удалить фото</button>' : ""}
+        </div></div></div>
+    <div class="alert alert-box" id="avatar-alert" hidden></div>
+    <form class="form" id="profile-form">
+      <label>Логин<input name="username" required minlength="3" maxlength="30" pattern="[A-Za-z0-9_.]+"
+        title="Латинские буквы, цифры, _ и ." autocomplete="username" value="${esc(me.username)}"></label>
+      <label>Имя и фамилия<input name="full_name" maxlength="100" autocomplete="name" value="${esc(me.full_name || "")}"></label>
+      <div class="alert" hidden></div>
+      <button class="btn primary" type="submit">Сохранить профиль</button>
+    </form>
+    <div class="kv">
+      <div class="muted">Email</div><div>${esc(me.email)}</div>
+      <div class="muted">Роль</div><div>${rolePill(me.role)}</div>
+      <div class="muted">Вход</div><div>${me.google_account ? "через Google" : "логин и пароль"}</div>
+      <div class="muted">С нами с</div><div>${fmtDay(me.created_at)}</div>
+    </div><div class="pad muted">${RIGHTS_RU[me.role] || ""}</div>`);
+}
+
+function passwordCard(me) {
+  if (me.google_account) return card("Пароль", `<div class="pad muted">Вы входите через Google — пароль для этого аккаунта не нужен.</div>`);
+  return card("Сменить пароль", html`<form class="form" id="password-form">
+    <label>Текущий пароль<input name="current_password" type="password" autocomplete="current-password" required></label>
+    <label>Новый пароль<input name="new_password" type="password" autocomplete="new-password" required minlength="8"></label>
+    <label>Повторите новый пароль<input name="new_password2" type="password" autocomplete="new-password" required></label>
+    <div class="hint">Минимум 8 символов, хотя бы одна буква и одна цифра.</div>
+    <div class="alert" hidden></div>
+    <button class="btn" type="submit">Сменить пароль</button>
+  </form>`);
+}
+
+function wireProfile(me) {
+  onSubmit(view.querySelector("#profile-form"), async (data) => {
+    await api("/auth/me", { method: "PATCH", json: { username: data.username.trim(), full_name: data.full_name.trim() || null } });
+    toast("Профиль сохранён");
+    await pageAccount();
+  });
+  const passwordForm = view.querySelector("#password-form");
+  if (passwordForm) onSubmit(passwordForm, async ({ new_password2, ...data }) => {
+    if (data.new_password !== new_password2) throw new Error("Пароли не совпадают");
+    await api("/auth/me/password", { method: "POST", json: data });
+    passwordForm.reset();
+    showAlert(passwordForm.querySelector(".alert"), "Пароль изменён. На других устройствах входите с новым паролем.", true);
+  });
+  const photoAlert = view.querySelector("#avatar-alert");
+  const input = view.querySelector("#avatar-input");
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    photoAlert.hidden = true;
+    try {
+      const upload = new FormData();
+      upload.append("file", await shrinkPhoto(file), "avatar.jpg");
+      await api("/auth/me/avatar", { method: "PUT", upload });
+      toast("Фото обновлено");
+      await pageAccount();
+    } catch (err) { showAlert(photoAlert, err.message); }
+    finally { input.value = ""; }
+  };
+  const remove = view.querySelector("#avatar-remove");
+  if (remove) remove.onclick = async () => {
+    if (!(await confirmDialog("Удалить фото профиля?"))) return;
+    remove.disabled = true;
+    try { await api("/auth/me/avatar", { method: "DELETE" }); toast("Фото удалено"); await pageAccount(); }
+    catch (err) { showAlert(photoAlert, err.message); remove.disabled = false; }
+  };
+}
+
+/** Teams go only to managers (or admins); the current owner stays in the list even if they are a viewer now. */
 function managerSelect(users, selected = null) {
-  const options = users.filter((u) => u.is_active).map((u) =>
-    `<option value="${u.id}" ${u.id === selected ? "selected" : ""}>${esc(u.username)}${u.full_name ? ` — ${esc(u.full_name)}` : ""}${u.role === "admin" ? " (admin)" : ""}</option>`);
+  const options = users.filter((u) => u.id === selected || (u.is_active && u.role !== "viewer")).map((u) =>
+    `<option value="${u.id}" ${u.id === selected ? "selected" : ""}>${esc(u.username)}${u.full_name ? ` — ${esc(u.full_name)}` : ""}${u.role === "manager" ? "" : ` (${ROLE_RU[u.role].toLowerCase()})`}</option>`);
   return `<select name="owner_id"><option value="">— без менеджера —</option>${options.join("")}</select>`;
 }
 
 function usersCard(me, users) {
   const rows = users.map((u) => {
     const self = u.id === me.id;
+    const role = self ? rolePill(u.role) : html`<select class="role-select" data-set-role="${u.id}" aria-label="Роль ${esc(u.username)}">
+        ${ROLES.map((r) => `<option value="${r}" ${r === u.role ? "selected" : ""}>${ROLE_RU[r]}</option>`).join("")}</select>`;
     const actions = self ? `<span class="muted">это вы</span>` : html`
-      <button class="btn small" data-user="${u.id}" data-set-role="${u.role === "admin" ? "user" : "admin"}">
-        ${u.role === "admin" ? "Снять админа" : "Сделать админом"}</button>
       <button class="btn small ${u.is_active ? "danger" : ""}" data-user="${u.id}" data-set-active="${!u.is_active}">
         ${u.is_active ? "Заблокировать" : "Разблокировать"}</button>`;
     return html`<tr>
-      <td>${u.id}</td><td class="l"><b>${esc(u.username)}</b><div class="muted">${esc(u.email)}</div></td>
-      <td>${rolePill(u.role)}</td>
+      <td>${u.id}</td>
+      <td class="l"><div class="user-cell">${userAvatar(u)}<div><b>${esc(u.username)}</b>
+        <div class="muted">${esc(u.email)}${u.google_account ? " · Google" : ""} · с ${fmtDay(u.created_at)}</div></div></div></td>
+      <td>${role}</td>
       <td>${u.is_active ? '<span class="pill ok">активен</span>' : '<span class="pill live">заблокирован</span>'}</td>
       <td class="l actions">${actions}</td></tr>`;
   }).join("");
   return card("Пользователи (администратор)", html`<div class="table-wrap"><table>
       <thead><tr><th>ID</th><th class="l">Пользователь</th><th>Роль</th><th>Статус</th><th class="l">Действия</th></tr></thead>
-      <tbody>${rows}</tbody></table></div><div class="alert" id="users-alert" hidden></div>`, `${users.length}`);
+      <tbody>${rows}</tbody></table></div>
+      <div class="pad hint">Зритель — только смотрит; менеджер — ведёт одну свою команду; администратор — управляет всем.</div>
+      <div class="alert" id="users-alert" hidden></div>`, `${users.length}`);
 }
 function wireUserActions() {
-  view.querySelectorAll("[data-user]").forEach((b) => b.onclick = async () => {
-    const body = b.dataset.setRole ? { role: b.dataset.setRole } : { is_active: b.dataset.setActive === "true" };
-    b.disabled = true;
+  const save = async (control, userId, body) => {
+    control.disabled = true;
     try {
-      await api(`/users/${b.dataset.user}`, { method: "PATCH", json: body });
+      await api(`/users/${userId}`, { method: "PATCH", json: body });
       toast("Изменения сохранены");
       await pageAccount();
     }
-    catch (err) { showAlert(view.querySelector("#users-alert"), err.message); b.disabled = false; }
-  });
+    catch (err) { showAlert(view.querySelector("#users-alert"), err.message); control.disabled = false; }
+  };
+  view.querySelectorAll("[data-set-active]").forEach((b) => b.onclick = () =>
+    save(b, b.dataset.user, { is_active: b.dataset.setActive === "true" }));
+  view.querySelectorAll("[data-set-role]").forEach((select) => select.onchange = () =>
+    save(select, select.dataset.setRole, { role: select.value }));
 }
 
 function facultiesCard(faculties) {
@@ -1599,7 +1740,7 @@ function renderAccountNav() {
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M3 21v-2c0-4 4-6 9-6s9 2 9 6v2Z"/></svg>Войти</a>`;
     return;
   }
-  box.innerHTML = html`<a class="user-chip" href="#/account" title="Мой аккаунт">${badge(currentUser.username)}
+  box.innerHTML = html`<a class="user-chip" href="#/account" title="Мой аккаунт">${userAvatar(currentUser)}
       <span class="name">${esc(currentUser.username)}</span>${currentUser.role === "admin" ? '<span class="pill admin">admin</span>' : ""}</a>
     <button class="btn ghost" id="nav-logout">Выйти</button>`;
   box.querySelector("#nav-logout").onclick = logout;

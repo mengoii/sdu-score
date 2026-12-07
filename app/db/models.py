@@ -18,6 +18,7 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
     func,
@@ -50,12 +51,29 @@ class User(Base):
     hashed_password: Mapped[str] = mapped_column(String(255))
     google_subject: Mapped[str | None] = mapped_column(String(255), unique=True)
     role: Mapped[UserRole] = mapped_column(
-        pg_enum(UserRole, "user_role"), default=UserRole.USER, server_default=UserRole.USER.value
+        pg_enum(UserRole, "user_role"), default=UserRole.VIEWER, server_default=UserRole.VIEWER.value
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    # When the profile photo last changed (null: no photo). The picture itself is in user_avatars.
+    avatar_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     teams: Mapped[list["Team"]] = relationship(back_populates="owner", order_by="Team.name")
+
+    @property
+    def google_account(self) -> bool:
+        """Created through "Sign in with Google": such accounts log in with Google, not a password."""
+        return self.google_subject is not None
+
+
+class UserAvatar(Base):
+    """A profile photo. It lives in the database because Render's free disk is wiped on every restart."""
+
+    __tablename__ = "user_avatars"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(20))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class Faculty(Base):

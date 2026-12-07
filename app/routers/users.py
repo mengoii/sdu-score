@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 
 from app.deps import AdminUser, CurrentUser, get_store
 from app.enums import UserRole
@@ -24,7 +24,20 @@ def get_user(user: CurrentUser, user_id: int = UserId, store=Depends(get_store))
     return service.view_user(store, user_id, user)
 
 
-@router.patch("/{user_id}", response_model=UserRead, summary="Change role or block an account (admin)")
+@router.get(
+    "/{user_id}/avatar",
+    response_class=Response,
+    summary="Profile photo (yours, or anyone's for admins)",
+    responses={200: {"content": {"image/jpeg": {}, "image/png": {}, "image/webp": {}}}, 404: {"description": "No photo"}},
+)
+def get_avatar(user: CurrentUser, user_id: int = UserId, store=Depends(get_store)):
+    avatar = service.get_avatar(store, user_id, user)
+    # nosniff: browsers must treat the bytes as the image type we checked, never as HTML.
+    headers = {"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
+    return Response(avatar.data, media_type=avatar.content_type, headers=headers)
+
+
+@router.patch("/{user_id}", response_model=UserRead, summary="Change role (viewer, manager, admin) or block an account (admin)")
 def update_user(data: UserAdminUpdate, admin: AdminUser, user_id: int = UserId, store=Depends(get_store)):
     return service.update_user(store, user_id, data, admin)
 

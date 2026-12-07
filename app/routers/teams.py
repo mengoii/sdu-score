@@ -23,9 +23,10 @@ def list_teams(
     return service.list_teams(store, faculty_id, search)
 
 
-@router.post("", response_model=TeamRead, status_code=status.HTTP_201_CREATED, summary="Create a team and assign its manager (admin)")
+@router.post("", response_model=TeamRead, status_code=status.HTTP_201_CREATED,
+             summary="Create a team (admin: any team and its manager; manager: one team of their own)")
 def create_team(data: TeamCreate, user: CurrentUser, store=Depends(get_store)):
-    return service.create_team(store, data, user)  # the service allows admins only, with a hint for others
+    return service.create_team(store, data, user)  # viewers get 403 with a hint
 
 
 @router.get("/{team_id}", response_model=TeamDetail, summary="Team with faculty, roster and tournaments")

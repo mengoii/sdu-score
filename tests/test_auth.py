@@ -8,7 +8,7 @@ import jwt
 from sqlalchemy import select
 
 from app.config import settings
-from app.db.models import User
+from app.db.models import User, UserAvatar
 from app.security import create_access_token, decode_access_token
 from tests.conftest import ADMIN, AIDAR, DANA
 
@@ -63,7 +63,7 @@ def test_google_login_uses_verified_identity_and_local_permissions(client, monke
     first = client.post(endpoint, json=payload)
     assert first.status_code == 200
     user = first.json()["user"]
-    assert user["role"] == "user"
+    assert user["role"] == "viewer"  # every new account starts as a viewer
     assert client.get("/auth/me", headers=auth(first.json()["access_token"])).json()["id"] == user["id"]
     claims["email"] = "renamed@example.org"
     assert client.post(endpoint, json=payload).json()["user"]["id"] == user["id"]
@@ -80,7 +80,7 @@ def test_register_creates_regular_user_with_hashed_password(client, session_fact
     assert r.status_code == 201
     user = r.json()
     assert user["email"] == "aibek@sdu.edu.kz" and user["username"] == "aibek_10"  # normalized
-    assert user["role"] == "user" and user["is_active"] is True
+    assert user["role"] == "viewer" and user["is_active"] is True
     assert "password" not in user and "hashed_password" not in user
 
     with session_factory() as db:
@@ -130,7 +130,7 @@ def test_login_with_username_or_email_returns_jwt(client):
         assert body["token_type"] == "bearer" and body["expires_in"] == settings.access_token_expire_minutes * 60
         assert body["user"]["id"] == user["id"]
         payload = decode_access_token(body["access_token"])
-        assert payload["sub"] == str(user["id"]) and payload["role"] == "user" and payload["exp"] > payload["iat"]
+        assert payload["sub"] == str(user["id"]) and payload["role"] == "viewer" and payload["exp"] > payload["iat"]
 
 
 def test_login_invalid_credentials(client):
@@ -204,7 +204,7 @@ def test_regular_users_cannot_do_admin_actions(client):
     tour = {"name": "Spring League", "season": "2027", "start_date": "2027-03-01", "end_date": "2027-05-31"}
     forbidden = [
         client.post("/faculties", json={"name": "Medicine", "code": "MED"}, headers=AIDAR),
-        client.post("/teams", json={"name": "New FC"}, headers=AIDAR),
+        client.post("/teams", json={"name": "New FC", "owner_id": 3}, headers=AIDAR),  # a team for someone else
         client.delete("/faculties/4", headers=AIDAR),
         client.post("/tournaments", json=tour, headers=AIDAR),
         client.post("/tournaments/1/finish", headers=AIDAR),
@@ -259,13 +259,16 @@ def test_transfers_need_both_teams(client):
     assert r.status_code == 200 and r.json()["team_id"] == 2
 
 
-def test_only_admins_create_and_delete_teams(client):
+def test_viewers_cannot_create_teams_and_only_admins_delete_them(client):
     user, headers = signup_and_login(client)
     r = client.post("/teams", json={"name": "Aibek United"}, headers=headers)
-    assert r.status_code == 403 and "ask an administrator" in error(r)["message"]
+    assert r.status_code == 403 and "менеджером" in error(r)["message"]  # a viewer is told to ask for the role
     assert client.delete("/teams/1", headers=AIDAR).status_code == 403  # not even the team's own manager
 
-    # the admin creates a team and assigns it to the user, who then manages it
+    # a team can only go to a manager: the admin promotes the user first, then assigns the team
+    r = client.post("/teams", json={"name": "Aibek United", "faculty_id": 1, "owner_id": user["id"]}, headers=ADMIN)
+    assert r.status_code == 409 and error(r)["details"]["role"] == "viewer"
+    assert client.patch(f"/users/{user['id']}", json={"role": "manager"}, headers=ADMIN).status_code == 200
     r = client.post("/teams", json={"name": "Aibek United", "faculty_id": 1, "owner_id": user["id"]}, headers=ADMIN)
     assert r.status_code == 201 and r.json()["owner_id"] == user["id"]
     tid = r.json()["id"]
@@ -288,8 +291,10 @@ def test_only_admins_assign_team_managers(client):
     assert client.patch("/teams/1", json={"owner_id": user["id"]}, headers=AIDAR).status_code == 403
     assert client.patch("/teams/1", json={"owner_id": 2}, headers=AIDAR).status_code == 200  # no change: allowed
 
-    # the admin hands unmanaged team 3 to the new user, who can then edit it
+    # the admin hands unmanaged team 3 to the new user once they are a manager; then they can edit it
     assert client.patch("/teams/3", json={"owner_id": 999}, headers=ADMIN).status_code == 404
+    assert client.patch("/teams/3", json={"owner_id": user["id"]}, headers=ADMIN).status_code == 409  # still a viewer
+    client.patch(f"/users/{user['id']}", json={"role": "manager"}, headers=ADMIN)
     r = client.patch("/teams/3", json={"owner_id": user["id"]}, headers=ADMIN)
     assert r.status_code == 200 and r.json()["owner_id"] == user["id"]
     assert client.patch("/teams/3", json={"coach_name": "Aibek"}, headers=headers).status_code == 200
@@ -305,6 +310,114 @@ def test_managers_enroll_only_their_own_team(client):
     assert client.delete(f"/tournaments/{tid}/teams/1", headers=AIDAR).status_code == 204
     # tournament rules still apply: registration is closed for the ongoing tournament 1
     assert client.post("/tournaments/1/teams", json={"team_id": 1}, headers=AIDAR).status_code == 409
+
+
+# ---------- three roles: viewer, manager, admin ----------
+
+def test_viewer_becomes_manager_and_creates_one_team(client):
+    user, headers = signup_and_login(client)
+    assert user["role"] == "viewer"
+    # a viewer reads everything and keeps favourites, but changes nothing
+    assert client.get("/teams/1").status_code == 200
+    assert client.put("/favorites/1", headers=headers).status_code == 204
+    assert client.post("/teams", json={"name": "Aibek United"}, headers=headers).status_code == 403
+    assert client.post("/teams/1/players", json={"first_name": "A", "last_name": "B"}, headers=headers).status_code == 403
+
+    # only an admin gives the manager role ("user" is not a role any more)
+    assert client.patch(f"/users/{user['id']}", json={"role": "manager"}, headers=headers).status_code == 403
+    assert client.patch(f"/users/{user['id']}", json={"role": "user"}, headers=ADMIN).status_code == 422
+    assert client.patch(f"/users/{user['id']}", json={"role": "manager"}, headers=ADMIN).json()["role"] == "manager"
+
+    # a manager creates exactly one team, always for themselves
+    assert client.post("/teams", json={"name": "Gift FC", "owner_id": 2}, headers=headers).status_code == 403
+    r = client.post("/teams", json={"name": "Aibek United", "faculty_id": 1}, headers=headers)
+    assert r.status_code == 201 and r.json()["owner_id"] == user["id"]
+    tid = r.json()["id"]
+    r = client.post("/teams", json={"name": "Second Team"}, headers=headers)
+    assert r.status_code == 409 and "только одна команда" in error(r)["message"]
+    assert client.post("/teams", json={"name": "Second Team"}, headers=AIDAR).status_code == 409  # aidar has team 1
+
+    # ...and manages it: roster and tournament entries
+    assert client.post(f"/teams/{tid}/players", json={"first_name": "A", "last_name": "B"}, headers=headers).status_code == 201
+    tour = {"name": "Spring Cup", "season": "2027", "start_date": "2027-03-01", "end_date": "2027-04-01"}
+    tour_id = client.post("/tournaments", json=tour, headers=ADMIN).json()["id"]
+    assert client.post(f"/tournaments/{tour_id}/teams", json={"team_id": tid}, headers=headers).status_code == 201
+
+    # back to viewer: the team stays theirs, but they can't change it until they are a manager again
+    client.patch(f"/users/{user['id']}", json={"role": "viewer"}, headers=ADMIN)
+    assert client.get(f"/teams/{tid}").json()["owner_id"] == user["id"]
+    assert client.patch(f"/teams/{tid}", json={"coach_name": "Coach"}, headers=headers).status_code == 403
+    client.patch(f"/users/{user['id']}", json={"role": "manager"}, headers=ADMIN)
+    assert client.patch(f"/teams/{tid}", json={"coach_name": "Coach"}, headers=headers).status_code == 200
+
+
+# ---------- my profile ----------
+
+def test_users_edit_their_own_profile_and_see_it_on_another_device(client):
+    user, laptop = signup_and_login(client)
+    r = client.patch("/auth/me", json={"full_name": "Aibek Nurlan", "username": "Aibek.N"}, headers=laptop)
+    assert r.status_code == 200 and r.json()["username"] == "aibek.n" and r.json()["full_name"] == "Aibek Nurlan"
+    # the account lives on the server: logging in on another device shows the same profile
+    phone = auth(login(client, "aibek.n", NEW_USER["password"]).json()["access_token"])
+    assert client.get("/auth/me", headers=phone).json()["full_name"] == "Aibek Nurlan"
+
+    assert client.patch("/auth/me", json={"username": "aidar"}, headers=laptop).status_code == 409  # taken
+    for body in ({"role": "admin"}, {"email": "x@sdu.edu.kz"}, {"is_active": True}, {"username": "a b"}):
+        assert client.patch("/auth/me", json=body, headers=laptop).status_code == 422, body
+    assert client.patch("/auth/me", json={"full_name": None}, headers=laptop).json()["full_name"] is None
+    assert client.get("/auth/me", headers=laptop).json()["role"] == "viewer"  # unchanged
+    assert client.patch("/auth/me", json={"full_name": "X Y"}).status_code == 401
+
+
+def test_change_password(client, session_factory):
+    _, headers = signup_and_login(client)
+    url = "/auth/me/password"
+    r = client.post(url, json={"current_password": "wrong", "new_password": "NewPass2027"}, headers=headers)
+    assert r.status_code == 400 and client.get("/auth/me", headers=headers).status_code == 200  # still logged in
+    assert client.post(url, json={"current_password": NEW_USER["password"], "new_password": "short"}, headers=headers).status_code == 422
+    assert client.post(url, json={"current_password": NEW_USER["password"], "new_password": "NewPass2027"}, headers=headers).status_code == 204
+    assert login(client, NEW_USER["username"], NEW_USER["password"]).status_code == 401
+    assert login(client, NEW_USER["username"], "NewPass2027").status_code == 200
+
+    # accounts made with Google sign in with Google; they have no password to change
+    with session_factory() as db:
+        db.get(User, 2).google_subject = "google-123"
+        db.commit()
+    r = client.post(url, json={"current_password": "Eagles2026", "new_password": "NewPass2027"}, headers=AIDAR)
+    assert r.status_code == 409 and client.get("/auth/me", headers=AIDAR).json()["google_account"] is True
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100  # only the first bytes matter to the check
+
+
+def test_profile_photo_upload_view_and_remove(client, session_factory):
+    user, headers = signup_and_login(client)
+    assert user["avatar_updated_at"] is None
+    upload = lambda data, h=headers: client.put("/auth/me/avatar", files={"file": ("me.png", data, "image/png")}, headers=h)
+    r = upload(PNG)
+    assert r.status_code == 200 and r.json()["avatar_updated_at"] is not None
+
+    photo = client.get(f"/users/{user['id']}/avatar", headers=headers)
+    assert photo.status_code == 200 and photo.content == PNG
+    assert photo.headers["content-type"] == "image/png" and photo.headers["x-content-type-options"] == "nosniff"
+    assert client.get(f"/users/{user['id']}/avatar", headers=AIDAR).status_code == 403  # private
+    assert client.get(f"/users/{user['id']}/avatar", headers=ADMIN).status_code == 200
+    assert client.get(f"/users/{user['id']}/avatar").status_code == 401
+
+    # only real images (checked by their bytes), and not too big
+    assert upload(b"<svg onload=alert(1)>").status_code == 422
+    assert upload(PNG + b"\x00" * 200 * 1024).status_code == 422
+    assert client.put("/auth/me/avatar", files={"file": ("me.png", PNG, "image/png")}).status_code == 401
+
+    assert client.delete("/auth/me/avatar", headers=headers).status_code == 204
+    assert client.get(f"/users/{user['id']}/avatar", headers=headers).status_code == 404
+    assert client.get("/auth/me", headers=headers).json()["avatar_updated_at"] is None
+
+    # deleting an account deletes its photo too
+    upload(PNG)
+    assert client.delete(f"/users/{user['id']}", headers=ADMIN).status_code == 204
+    with session_factory() as db:
+        assert db.get(UserAvatar, user["id"]) is None
 
 
 # ---------- user management ----------
@@ -332,13 +445,13 @@ def test_promote_and_deactivate_take_effect_immediately(client):
     assert r.status_code == 403 and "deactivated" in error(r)["message"]
     assert login(client, NEW_USER["username"], NEW_USER["password"]).status_code == 403
 
-    # a regular user can't change accounts, not even their own role
+    # a manager can't change accounts, not even their own role
     assert client.patch("/users/2", json={"role": "admin"}, headers=AIDAR).status_code == 403
     assert client.patch("/users/2", json={"password": "x"}, headers=ADMIN).status_code == 422  # unknown field
 
 
 def test_admin_cannot_lock_themselves_out(client):
-    for body in ({"role": "user"}, {"is_active": False}):
+    for body in ({"role": "viewer"}, {"role": "manager"}, {"is_active": False}):
         r = client.patch("/users/1", json=body, headers=ADMIN)
         assert r.status_code == 409 and error(r)["code"] == "conflict"
     assert client.delete("/users/1", headers=ADMIN).status_code == 409

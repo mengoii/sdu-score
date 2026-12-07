@@ -10,7 +10,7 @@
       if (localStorage.getItem("sdu_score_theme") === "dark") document.documentElement.dataset.theme = "dark";
     } catch (_) { /* Use the default theme when storage is unavailable. */ }
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=31">
+  <link rel="stylesheet" href="/static/app.css?v=32">
   <style>
     /* This page is plain text: keep lines short and give the headings room. No sidebar here, so one column. */
     .layout { grid-template-columns: minmax(0, 1fr); }
@@ -41,11 +41,13 @@
 
         <h2>Какие данные мы храним</h2>
         <ul>
-          <li><strong>Аккаунт:</strong> email, логин, имя (если указано), роль и дата регистрации.
+          <li><strong>Аккаунт:</strong> email, логин, имя (если указано), роль (зритель, менеджер команды или администратор) и дата регистрации.
             Пароль хранится только в виде хеша (Argon2), сам пароль мы не знаем.</li>
           <li><strong>Вход через Google:</strong> Google передаёт нам идентификатор вашего аккаунта Google,
             подтверждённый email и имя. Мы сохраняем их, чтобы узнать вас при следующем входе.
             Доступа к вашей почте, контактам, файлам и другим данным Google у сайта нет.</li>
+          <li><strong>Фото профиля</strong> (если вы его загрузите): квадратная картинка 256×256 в базе данных.
+            Его видите только вы и администраторы. Удалить фото можно в любой момент в профиле.</li>
           <li><strong>Избранное:</strong> какие матчи вы добавили в избранное и когда.</li>
           <li><strong>В вашем браузере</strong> (localStorage): токен входа, который действует 60 минут,
             и выбранная тема оформления.</li>

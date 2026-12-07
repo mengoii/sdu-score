@@ -86,9 +86,14 @@ Set `GOOGLE_CLIENT_ID` to the public web client ID in the local `.env` and in th
 | `POST /auth/register` | anyone | create an account (JSON: `email`, `username`, `password`, optional `full_name`) → 201 |
 | `POST /auth/login` | anyone | form data `username` (or email) + `password` → `{"access_token", "token_type": "bearer", "expires_in", "user"}` |
 | `GET /auth/me` | logged in | my account and the teams I manage |
+| `PATCH /auth/me` | logged in | edit my profile: `username`, `full_name` (not email, role or status) |
+| `POST /auth/me/password` | logged in | change my password: `current_password`, `new_password` → 204 (Google accounts: 409) |
+| `PUT /auth/me/avatar` | logged in | upload my profile photo (multipart `file`: JPEG/PNG/WebP up to 200 KB) |
+| `DELETE /auth/me/avatar` | logged in | remove my profile photo |
 | `GET /users/{id}` | yourself or admin | an account with its teams |
+| `GET /users/{id}/avatar` | yourself or admin | the profile photo (image bytes) |
 | `GET /users?role=&search=` | admin | list accounts |
-| `PATCH /users/{id}` | admin | change `role`, block/unblock (`is_active`), `full_name` |
+| `PATCH /users/{id}` | admin | change `role` (`viewer`, `manager`, `admin`), block/unblock (`is_active`), `full_name` |
 | `DELETE /users/{id}` | admin | delete an account (its teams stay, without a manager) |
 
 Send the token as `Authorization: Bearer <access_token>`. In Swagger, **Authorize** does it for you
@@ -102,22 +107,27 @@ with at least one letter and one digit; email and username are unique (case-inse
 Extra fields are rejected, so you can't register with `"role": "admin"` (422). Login with a wrong password or an
 unknown user gives the same 401 message, so the API doesn't reveal which accounts exist.
 
-**Roles and ownership**
+**Roles and ownership** — three roles: `viewer` (зритель), `manager` (менеджер команды), `admin` (организатор).
 
-| Action | anyone | `user` | `admin` (organiser) |
-|--------|:------:|:---------------------:|:-------------------:|
-| Read tournaments, matches, teams, players, stats | ✅ | ✅ | ✅ |
-| Create or delete a team | | | ✅ |
-| Edit a team, add / edit / remove its players | | assigned teams only | any team |
-| Transfer a player | | between own teams only | any teams |
-| Enroll / withdraw a team in a tournament | | own teams only | any team |
-| Assign a team's manager (`owner_id`) | | | ✅ |
-| Faculties, tournaments, fixtures, live results and events | | | ✅ |
-| Manage user accounts | | own account (read) | ✅ |
+| Action | anyone | `viewer` | `manager` | `admin` (organiser) |
+|--------|:------:|:--------:|:---------:|:-------------------:|
+| Read tournaments, matches, teams, players, stats | ✅ | ✅ | ✅ | ✅ |
+| Favourite matches, edit own profile, photo, password | | ✅ | ✅ | ✅ |
+| Create a team | | | one, for themselves | any number |
+| Delete a team | | | | ✅ |
+| Edit a team, add / edit / remove its players | | | own team only | any team |
+| Transfer a player | | | between own teams only | any teams |
+| Enroll / withdraw a team in a tournament | | | own team only | any team |
+| Assign a team's manager (`owner_id`), change roles | | | | ✅ |
+| Faculties, tournaments, fixtures, live results and events | | | | ✅ |
 
-- Users can't create teams themselves: they ask an administrator, who creates the team with
-  `POST /teams` `{"name": ..., "owner_id": <user id>}` or assigns an existing one with `PATCH /teams/{id}` `{"owner_id": ...}`.
-  From then on that user manages the team (`teams.owner_id → users.id`). Teams imported from Telegram start with no manager.
+- Every new account (registration or Google sign-in) is a **viewer**. Only an administrator makes someone a
+  **manager** (`PATCH /users/{id}` `{"role": "manager"}`; on the website: Аккаунт → users table → role).
+- A manager creates one team with `POST /teams` `{"name": ...}` and becomes its manager (`teams.owner_id → users.id`);
+  a second team → 409, a team for someone else → 403. An admin creates any number of teams and gives them
+  to managers (`owner_id`); giving a team to a viewer → 409. Teams imported from Telegram start with no manager.
+- If an admin turns a manager back into a viewer, the team stays theirs but they can't change it until they
+  are a manager again.
 - An admin can't remove their own admin role, block or delete their own account (409), so the system always keeps an admin.
 - Blocked (`is_active: false`) users can't log in and their existing tokens stop working (403).
 - The checks run in the service layer (`app/services/permissions.py`); every business rule from Assignments 5–6
@@ -131,7 +141,8 @@ promote other users with `PATCH /users/{id}` `{"role": "admin"}`. The Telegram i
 
 ```
 users        id PK, email UNIQUE, username UNIQUE (both lower-case, CHECK), full_name, hashed_password,
-             role enum (user/admin), is_active, created_at
+             google_subject UNIQUE, role enum (viewer/manager/admin), is_active, created_at, avatar_updated_at
+user_avatars user_id PK/FK → users (ON DELETE CASCADE), content_type, data (the photo, 256×256 JPEG from the site)
 faculties    id PK, name UNIQUE, code UNIQUE
 teams        id PK, name UNIQUE, faculty_id FK→faculties (RESTRICT), coach_name,
              owner_id FK→users (SET NULL)
@@ -221,10 +232,12 @@ form, top scorers), match (score, timeline, head-to-head), team and player pages
 
 Accounts on the website (Assignment 7): **Войти / Регистрация** in the top bar (`#/login`, `#/register`) use
 `POST /auth/login` and `POST /auth/register`; the JWT is kept in the browser's localStorage and sent as
-`Authorization: Bearer`. `#/account` shows your profile and the teams assigned to you; on a team you manage
-there is a "Управление командой" card (add / remove players). Administrators also create teams (choosing the
-manager), reassign or delete any team, and get a users table (make admin, block / unblock). The API still checks
-every permission, so the UI only hides what you can't do.
+`Authorization: Bearer`. `#/account` shows your profile — you can change your login, name, photo (cropped to
+256×256 in the browser, then uploaded) and password — and your team. A viewer sees how to become a manager;
+a manager without a team gets a "Создать свою команду" form; on a team you manage there is a
+"Управление командой" card (add / remove players). Administrators also create teams (choosing the manager),
+reassign or delete any team, and get a users table (role: зритель / менеджер / администратор, block / unblock).
+The API still checks every permission, so the UI only hides what you can't do.
 
 Everything the API offers is now usable from the website (Assignment 8):
 
@@ -235,7 +248,9 @@ Everything the API offers is now usable from the website (Assignment 8):
 | admin | Турниры | create a tournament |
 | admin | tournament → "Управление" tab | start / finish / delete the tournament, enter / withdraw teams, schedule matches |
 | admin | match page → "Управление матчем" | start, cancel, reschedule, delete a match; record goals (with assist), own goals, yellow/red cards; remove a wrong event; final whistle |
-| admin | Аккаунт | create teams and assign managers, users (make admin, block), faculties |
+| manager | Аккаунт | create one team of their own |
+| everyone logged in | Аккаунт | profile: login, name, photo, password |
+| admin | Аккаунт | create teams and assign managers, users (change role, block), faculties |
 
 API errors are shown next to the form that caused them, with the status and the server's message
 (e.g. `409 · Конфликт — Tournament is full (8 teams)`, `422 · Ошибка в данных — … has been sent off`).
@@ -376,10 +391,11 @@ With the demo data (`python -m app.seed`):
 2. `POST /teams/1/players` without logging in → 401.
 3. `POST /auth/register` with `{"email": "aibek@sdu.edu.kz", "username": "aibek", "password": "Football2026"}` → 201;
    again → 409.
-4. **Authorize** as `aibek`. `GET /auth/me` → your account. `POST /teams` `{"name": "Aibek United"}` → 403
-   (only admins create teams). `POST /teams/1/players` → 403 (not your team). `POST /faculties` → 403.
-5. **Logout**, **Authorize** as `admin`. `POST /teams` `{"name": "Aibek United", "owner_id": <aibek's id>}` → 201.
-   **Authorize** as `aibek` again: `POST /teams/{new id}/players` → 201 (now it's aibek's team).
+4. **Authorize** as `aibek` (a viewer). `GET /auth/me` → your account. `POST /teams` `{"name": "Aibek United"}` → 403
+   (viewers don't create teams). `POST /teams/1/players` → 403 (not your team). `POST /faculties` → 403.
+5. **Logout**, **Authorize** as `admin`. `PATCH /users/{aibek's id}` `{"role": "manager"}` → 200.
+   **Authorize** as `aibek` again: `POST /teams` `{"name": "Aibek United"}` → 201 (aibek is its manager), a second
+   team → 409, and `POST /teams/{new id}/players` → 201.
 6. As `admin`: `POST /matches/5/start`, then `POST /matches/5/events` with
    `{"type": "goal", "minute": 10, "player_id": 7}` — score updates.
 7. Same endpoint with `player_id: 10` → 422 (player isn't in this match).

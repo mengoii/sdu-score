@@ -1,11 +1,11 @@
 from sqlalchemy import or_, select
 
 from app.db.models import Match, Team
-from app.enums import MatchStatus
-from app.errors import ConflictError
+from app.enums import MatchStatus, UserRole
+from app.errors import ConflictError, ForbiddenError
 from app.schemas.team import TeamCreate, TeamUpdate
 from app.services.common import changes, get_or_404
-from app.services.permissions import ensure_admin, ensure_team_manager
+from app.services.permissions import ensure_admin, ensure_team_manager, is_admin, is_manager
 
 
 def get_team(store, team_id: int):
@@ -51,22 +51,38 @@ def get_team_detail(store, team_id: int) -> dict:
 
 
 def _check_owner(store, actor, owner_id: int | None) -> None:
-    """Only administrators decide who manages a team."""
+    """Only administrators decide who manages a team, and the team goes to a manager (or an admin)."""
     ensure_admin(actor, "assign a team's manager")
     if owner_id is not None:
-        get_or_404(store.users, owner_id, "User")
+        owner = get_or_404(store.users, owner_id, "User")
+        if owner.role == UserRole.VIEWER:
+            raise ConflictError(
+                f"Пользователь {owner.username} — зритель. Сначала сделайте его менеджером.",
+                details={"user_id": owner.id, "role": owner.role},
+            )
+
+
+def _team_owner_for(store, data: TeamCreate, actor) -> int | None:
+    """Who will manage a new team: admins pick anyone (owner_id), a manager always gets the team themselves."""
+    if is_admin(actor):
+        _check_owner(store, actor, data.owner_id)
+        return data.owner_id
+    if not is_manager(actor):
+        raise ForbiddenError("Команды создают менеджеры и администраторы. Попросите администратора сделать вас менеджером.")
+    if data.owner_id not in (None, actor.id):
+        raise ForbiddenError("Менеджер создаёт команду только для себя")
+    if store.teams.where(owner_id=actor.id):
+        raise ConflictError("У менеджера может быть только одна команда, а у вас она уже есть")
+    return actor.id
 
 
 def create_team(store, data: TeamCreate, actor):
-    """Only administrators create teams; `owner_id` picks the user who will manage it (optional)."""
-    ensure_admin(actor, "create teams; ask an administrator to create one and assign it to you")
+    """Administrators create any number of teams; a manager creates one team of their own."""
+    owner_id = _team_owner_for(store, data, actor)
     if data.faculty_id is not None:
         get_or_404(store.faculties, data.faculty_id, "Faculty")
-    _check_owner(store, actor, data.owner_id)
     _check_name_unique(store, data.name)
-    team = store.teams.add(
-        name=data.name, faculty_id=data.faculty_id, coach_name=data.coach_name, owner_id=data.owner_id
-    )
+    team = store.teams.add(name=data.name, faculty_id=data.faculty_id, coach_name=data.coach_name, owner_id=owner_id)
     store.commit()
     return team
 
