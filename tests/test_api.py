@@ -249,6 +249,24 @@ def test_live_match_flow(client):
     assert client.delete(f"/matches/5/events/{first['event']['id']}", headers=ADMIN).status_code == 409
 
 
+def test_events_without_minute_are_listed_last(client, session_factory):
+    # Imported history has events with an unknown minute (NULL); the API cannot create them.
+    from app.db.models import MatchEvent
+    from app.enums import EventType
+
+    with session_factory() as db:
+        for minute in (30, None, 5):
+            db.add(MatchEvent(match_id=5, player_id=7, team_id=1, type=EventType.GOAL, minute=minute))
+        db.commit()
+
+    r = client.get("/matches/5/events")
+    assert r.status_code == 200
+    assert [e["minute"] for e in r.json()] == [5, 30, None]
+    # same order as the events inside the match detail (sorted by the database, NULLs last)
+    assert [e["id"] for e in r.json()] == [e["id"] for e in client.get("/matches/5").json()["events"]]
+    assert client.get("/matches/5/events", params={"type": "goal"}).status_code == 200
+
+
 def test_cannot_start_match_before_tournament(client):
     tid = make_tournament(client).json()["id"]
     for team_id in (1, 2):

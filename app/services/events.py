@@ -11,7 +11,8 @@ def list_events(store, match_id: int, type: EventType | None = None):
     events = store.events.where(match_id=match_id)
     if type:
         events = [e for e in events if e.type == type]
-    return sorted(events, key=lambda e: (e.minute, e.id))
+    # Some imported events have no minute: list them last, like the database does (NULLS LAST).
+    return sorted(events, key=lambda e: (e.minute is None, e.minute or 0, e.id))
 
 
 def _is_sent_off(store, match_id: int, player_id: int) -> bool:
