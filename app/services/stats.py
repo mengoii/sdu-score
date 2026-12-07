@@ -1,6 +1,6 @@
 from sqlalchemy import func, select
 
-from app.db.models import Match, MatchEvent, Player, Team
+from app.db.models import Match, MatchEvent, Player, Team, Tournament
 from app.enums import EventType, MatchStatus
 from app.services.players import full_name, get_player
 from app.services.teams import get_team, team_matches
@@ -62,7 +62,8 @@ def standings(
     return [{"position": i, **r} for i, r in enumerate(table, start=1)]
 
 
-def top_scorers(store, tournament_id: int | None = None, limit: int = 10, team_id: int | None = None) -> list[dict]:
+def top_scorers(store, tournament_id: int | None = None, limit: int = 10, team_id: int | None = None,
+                season: str | None = None) -> list[dict]:
     """Goals (not own goals) in live and finished matches, with assists, grouped per player in SQL.
 
     Without `tournament_id` it covers all tournaments (all-time); `team_id` limits it to one team.
@@ -74,6 +75,8 @@ def top_scorers(store, tournament_id: int | None = None, limit: int = 10, team_i
     counted_matches = select(Match.id).where(Match.status.in_([MatchStatus.LIVE, MatchStatus.FINISHED]))
     if tournament_id:
         counted_matches = counted_matches.where(Match.tournament_id == tournament_id)
+    if season is not None:
+        counted_matches = counted_matches.join(Tournament).where(Tournament.season == season)
     # Events remember the team the player played for in that match, so transfers are counted correctly.
     goal_filter = [MatchEvent.type == EventType.GOAL, MatchEvent.match_id.in_(counted_matches)]
     if team_id:

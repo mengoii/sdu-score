@@ -10,15 +10,21 @@ let authToken = null;
 let currentUser = null;
 try { authToken = localStorage.getItem(TOKEN_KEY); } catch (_) { /* storage blocked: stay logged out */ }
 
-function setSession(token, user) {
+async function setSession(token, user) {
   authToken = token;
   currentUser = user;
   try { localStorage.setItem(TOKEN_KEY, token); } catch (_) { /* keep it in memory only */ }
   renderAccountNav();
+  toast(`Вы вошли как ${user.username}`);
+  try { await loadFavorites(); } catch (_) { /* Retry when opening favorites or clicking a star. */ }
+  if (authToken === token) location.hash = favoriteReturnTo || "#/account";
 }
 function clearSession() {
   authToken = null;
   currentUser = null;
+  favoriteRequest = null;
+  favorites.clear();
+  renderStars();
   try { localStorage.removeItem(TOKEN_KEY); } catch (_) { /* nothing stored */ }
   renderAccountNav();
 }
@@ -27,7 +33,7 @@ const canManageTeam = (team) => !!currentUser && (isAdmin() || team.owner_id ===
 
 // ------------------------------------------------------------------ helpers
 const STATUS_TEXT = { 400: "Нарушено правило", 401: "Нужно войти", 403: "Нет доступа", 404: "Не найдено", 409: "Конфликт",
-  422: "Ошибка в данных", 500: "Ошибка сервера", 502: "Сервер недоступен", 503: "Сервер недоступен" };
+  422: "Ошибка в данных", 429: "Слишком много запросов", 500: "Ошибка сервера", 502: "Сервер недоступен", 503: "Сервер недоступен" };
 const OFFLINE_TEXT = "Нет связи с сервером. Бесплатный хостинг «засыпает» без посетителей — подождите минуту и обновите страницу.";
 const FIELD_RU = { email: "Email", username: "Логин", password: "Пароль", full_name: "Имя", name: "Название",
   first_name: "Имя", last_name: "Фамилия", jersey_number: "Номер", coach_name: "Тренер", role: "Роль" };
@@ -47,7 +53,8 @@ class ApiError extends Error {
 /** Calls the REST API. Sends the JWT when logged in; `json` for JSON bodies, `form` for form data (login). */
 async function api(path, { method = "GET", json, form } = {}) {
   const headers = { Accept: "application/json" };
-  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const token = authToken;
+  if (token) headers.Authorization = `Bearer ${token}`;
   let body;
   if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
   if (form) body = new URLSearchParams(form);
@@ -58,7 +65,7 @@ async function api(path, { method = "GET", json, form } = {}) {
   let data = null;
   try { data = await res.json(); } catch (_) { /* empty body */ }
   if (!res.ok) {
-    if (res.status === 401 && authToken) clearSession();  // expired or invalid token
+    if (res.status === 401 && token && token === authToken) clearSession();  // expired or invalid token
     throw new ApiError(res.status, data);
   }
   return data;
@@ -75,12 +82,37 @@ function hue(text) {
   for (const ch of String(text)) h = (h * 31 + ch.codePointAt(0)) % 360;
   return h;
 }
-function badge(name, size = "") {
+function teamInitials(name) {
   const words = String(name).replace(/^fc\s+/i, "").split(/[\s.\-]+/).filter(Boolean);
-  const initials = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || "?").slice(0, 2));
-  return `<span class="badge ${size}" style="background:hsl(${hue(name)} 55% 38%)">${esc(initials)}</span>`;
+  return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || "?").slice(0, 2));
 }
-const teamLink = (id, name) => `<a href="#/team/${id}" class="team-cell">${badge(name)}<span>${esc(name)}</span></a>`;
+function badge(name, size = "") {
+  return `<span class="badge ${size}" style="background:hsl(${hue(name)} 55% 38%)">${esc(teamInitials(name))}</span>`;
+}
+// Teams in the supplied crest sheet, in reading order.
+const crestTeams = [
+  "snow kids", "mpg", "barabar", "bestebes",
+  "sunkar", "rivayet", "amanat", "inter united",
+  "nomad", "old school", "nrg", "sib",
+  "inter fc", "qurbaqalar", "turan", "qaganat",
+];
+function teamCrest(name) {
+  const key = name.trim().toLowerCase();
+  if (key === "furia") return { src: "/static/crests/furia.jpg" };
+  const index = crestTeams.indexOf(key);
+  if (index < 0) return null;
+  // The original sheet has margins and uneven row spacing.
+  const x = [7.46, 35.98, 64.31, 92.65][index % 4];
+  const y = [5.57, 34.59, 63.82, 92.65][Math.floor(index / 4)];
+  return { src: "/static/crests/team-crests.jpg", x, y };
+}
+function teamBadge(name, size = "") {
+  const crest = teamCrest(name);
+  if (!crest) return badge(name, size);
+  if (crest.x == null) return `<img class="badge crest ${size}" src="${crest.src}" alt="">`;
+  return `<span class="badge crest crest-tile ${size}" style="background-position:${crest.x}% ${crest.y}%" aria-hidden="true"></span>`;
+}
+const teamLink = (id, name) => `<a href="#/team/${id}" class="team-cell">${teamBadge(name)}<span>${esc(name)}</span></a>`;
 const playerLink = (id, name) => `<a href="#/player/${id}">${esc(name)}</a>`;
 
 const MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
@@ -128,7 +160,161 @@ function card(title, body, extra = "") {
   return `<section class="card"><div class="card-head">${title}${extra ? `<small>${extra}</small>` : ""}</div>${body}</section>`;
 }
 const empty = (text) => `<div class="empty">${esc(text)}</div>`;
-const loading = () => { view.innerHTML = `<div class="muted pad">Загрузка…</div>`; };
+const moreLink = (href, text) => `<a class="more" href="${href}">${esc(text)} →</a>`;
+const tourPill = (status) => `<span class="pill ${esc(status)}">${STATUS_RU[status] || esc(status)}</span>`;
+const POSITION_RU = { GK: "Вратарь", DF: "Защитник", MF: "Полузащитник", FW: "Нападающий" };
+
+// ------------------------------------------------------------------ loading skeletons, toasts, confirm dialog
+const skeletonRows = (n = 5) => `<div aria-busy="true" aria-label="Загрузка">${'<div class="sk sk-line"></div>'.repeat(n)}</div>`;
+const loading = () => {
+  view.innerHTML = `<div aria-busy="true" aria-label="Загрузка"><div class="sk sk-hero"></div>
+    <div class="grid-2"><div class="sk sk-block"></div><div class="sk sk-block"></div></div></div>`;
+};
+
+/** A short message in the corner (success or error) that disappears by itself. */
+function toast(message, type = "ok") {
+  let box = document.getElementById("toasts");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "toasts";
+    box.setAttribute("role", "status");
+    box.setAttribute("aria-live", "polite");
+    document.body.append(box);
+  }
+  const item = document.createElement("div");
+  item.className = `toast ${type}`;
+  item.textContent = message;
+  box.append(item);
+  setTimeout(() => item.remove(), type === "error" ? 6000 : 3500);
+}
+
+/** Our own confirmation window (instead of the browser's confirm()). Resolves to true or false. */
+function confirmDialog(message, { confirmText = "Удалить", danger = true } = {}) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "confirm-dialog";
+    dialog.innerHTML = html`<form method="dialog">
+      <p>${esc(message)}</p>
+      <div class="actions-bar"><button class="btn" value="cancel">Отмена</button>
+        <button class="btn ${danger ? "danger-solid" : "primary"}" value="ok">${esc(confirmText)}</button></div>
+    </form>`;
+    document.body.append(dialog);
+    dialog.addEventListener("close", () => { resolve(dialog.returnValue === "ok"); dialog.remove(); });
+    dialog.showModal();
+    dialog.querySelector('[value="cancel"]').focus();  // the safe choice is focused first
+  });
+}
+
+const favorites = new Set();
+const pendingStars = new Set();
+const favoriteChanges = typeof BroadcastChannel === "function" ? new BroadcastChannel("sdu-favorites") : null;
+let favoriteRequest = null;
+let favoriteReturnTo = null;
+
+function promptFavoriteLogin() {
+  favoriteReturnTo = location.hash || "#/";
+  location.hash = "#/login";
+}
+
+function loadFavorites(refresh = false) {
+  if (favoriteRequest && !refresh) return favoriteRequest;
+  const request = api("/favorites").then((matches) => {
+    if (favoriteRequest === request) {
+      favorites.clear();
+      for (const match of matches) favorites.add(match.id);
+      renderStars();
+    }
+    return matches;
+  }).catch((err) => {
+    if (favoriteRequest === request) favoriteRequest = null;
+    throw err;
+  });
+  favoriteRequest = request;
+  return request;
+}
+
+function starTitle(saved) {
+  if (!currentUser) return "Войдите, чтобы сохранить матч";
+  return saved ? "Убрать из избранного" : "Добавить в избранное";
+}
+
+function favoriteButton(m) {
+  const saved = favorites.has(m.id);
+  const label = m.home_team_name ? `${m.home_team_name} — ${m.away_team_name}` : `Матч №${m.id}`;
+  return html`<button class="favorite-star" type="button" data-favorite="${m.id}" aria-pressed="${saved}"
+    aria-label="В избранном: ${esc(label)}" title="${starTitle(saved)}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.8 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.6-4.5 6.4-.9Z"/></svg>
+  </button>`;
+}
+
+function renderStars() {
+  for (const button of view.querySelectorAll("[data-favorite]")) {
+    const id = Number(button.dataset.favorite);
+    const saved = favorites.has(id);
+    button.setAttribute("aria-pressed", String(saved));
+    button.title = starTitle(saved);
+    button.disabled = pendingStars.has(id);
+  }
+}
+
+view.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-favorite]");
+  if (!button) return;
+  if (!currentUser) { promptFavoriteLogin(); return; }
+  const id = Number(button.dataset.favorite);
+  if (pendingStars.has(id)) return;
+  const token = authToken;
+  pendingStars.add(id);
+  renderStars();
+  try {
+    await loadFavorites();
+    if (authToken !== token) return;
+    const saved = favorites.has(id);
+    await api(`/favorites/${id}`, { method: saved ? "DELETE" : "PUT" });
+    if (authToken !== token) return;
+    favoriteRequest = null;
+    if (saved) favorites.delete(id);
+    else favorites.add(id);
+    favoriteChanges?.postMessage(currentUser.id);
+    toast(saved ? "Матч убран из избранного" : "Матч добавлен в избранное");
+    if (location.hash === "#/favorites") await pageFavorites();
+  } catch (err) {
+    if (err.status === 401 && !authToken) promptFavoriteLogin();
+    else if (token === authToken) toast(err.message, "error");
+  } finally {
+    pendingStars.delete(id);
+    renderStars();
+  }
+});
+
+favoriteChanges?.addEventListener("message", ({ data: userId }) => {
+  if (currentUser?.id !== userId) return;
+  if (location.hash === "#/favorites") pageFavorites();
+  else loadFavorites(true).catch(() => { /* Retry on the next interaction. */ });
+});
+
+window.addEventListener("storage", (event) => {
+  if (event.key === TOKEN_KEY || event.key === null) location.reload();
+});
+
+async function pageFavorites() {
+  if (!currentUser) { promptFavoriteLogin(); return; }
+  view.innerHTML = card("Избранные матчи", `<div id="favorite-list">${skeletonRows(4)}</div>`, '<span id="favorite-count"></span>');
+  const list = view.querySelector("#favorite-list");
+  const token = authToken;
+  try {
+    const matches = await loadFavorites(true);
+    if (authToken !== token) return;
+    view.querySelector("#favorite-count").textContent = matches.length ? String(matches.length) : "";
+    list.innerHTML = matches.length ? matches.map(m => matchRow(m, { showDate: true })).join("")
+      : `<div class="empty">☆ Здесь будут ваши матчи.<br>Нажмите на звезду рядом с матчем, чтобы сохранить его.
+          <br><br><a href="#/matches">Открыть все матчи →</a></div>`;
+  } catch (err) {
+    if (!list.isConnected) return;
+    if (err.status === 401 && !authToken) promptFavoriteLogin();
+    else list.textContent = err.message;
+  }
+}
 
 // ------------------------------------------------------------------ match list
 function matchRow(m, { showDate = false } = {}) {
@@ -137,14 +323,14 @@ function matchRow(m, { showDate = false } = {}) {
   const pens = m.home_penalties != null ? `<div class="pens">пен. ${m.home_penalties}:${m.away_penalties}</div>` : "";
   const score = m.status === "scheduled" ? ["–", "–"] : [m.home_score, m.away_score];
   const meta = showDate ? fmtShort(m.kickoff) : (m.status === "finished" ? "FT" : STATUS_RU[m.status]);
-  return html`<a class="match-row" href="#/match/${m.id}">
+  return html`<div class="match-entry">${favoriteButton(m)}<a class="match-row" href="#/match/${m.id}">
     <div class="meta">${esc(meta)}<br>${m.status === "live" ? '<span class="pill live">LIVE</span>' : ""}</div>
     <div class="teams-col">
-      <div class="t ${cls("home")}">${badge(m.home_team_name)}<span>${esc(m.home_team_name)}</span></div>
-      <div class="t ${cls("away")}">${badge(m.away_team_name)}<span>${esc(m.away_team_name)}</span></div>
+      <div class="t ${cls("home")}">${teamBadge(m.home_team_name)}<span>${esc(m.home_team_name)}</span></div>
+      <div class="t ${cls("away")}">${teamBadge(m.away_team_name)}<span>${esc(m.away_team_name)}</span></div>
     </div>
     <div class="score-col"><div class="${cls("home")}">${score[0]}</div><div class="${cls("away")}">${score[1]}</div>${pens}</div>
-  </a>`;
+  </a></div>`;
 }
 function matchesByDay(matches) {
   if (!matches.length) return empty("Матчей нет");
@@ -169,41 +355,117 @@ function computeForm(matches) {
   }
   return form;
 }
+/** League table. `form` (W/D/L per team) adds the "Форма" column; pass null to leave it out. */
 function standingsTable(rows, form = {}, highlight = 1) {
   if (!rows.length) return empty("Таблица пока пуста");
+  const withForm = form != null;
   const body = rows.map((r) => html`<tr>
       <td><span class="pos ${r.position <= highlight ? "top" : ""}">${r.position}</span></td>
       <td class="l">${teamLink(r.team_id, r.team_name)}</td>
       <td>${r.played}</td><td>${r.wins}</td><td>${r.draws}</td><td>${r.losses}</td>
-      <td>${r.goals_for}:${r.goals_against}</td><td>${r.goal_difference > 0 ? "+" : ""}${r.goal_difference}</td>
+      <td>${r.goals_for}</td><td>${r.goals_against}</td><td>${r.goal_difference > 0 ? "+" : ""}${r.goal_difference}</td>
       <td><b>${r.points}</b></td>
-      <td class="l"><span class="form">${(form[r.team_id] || []).slice(-5).map((f) => `<a href="#/match/${f.id}"><i class="${f.r}">${{ W: "В", D: "Н", L: "П" }[f.r]}</i></a>`).join("")}</span></td>
+      ${withForm ? `<td class="l"><span class="form">${(form[r.team_id] || []).slice(-5).map((f) => `<a href="#/match/${f.id}"><i class="${f.r}">${{ W: "В", D: "Н", L: "П" }[f.r]}</i></a>`).join("")}</span></td>` : ""}
     </tr>`).join("");
   return `<div class="table-wrap"><table>
-    <thead><tr><th>#</th><th class="l">Команда</th><th>И</th><th>В</th><th>Н</th><th>П</th><th>Голы</th><th>±</th><th>О</th><th class="l">Форма</th></tr></thead>
+    <thead><tr><th>#</th><th class="l">Команда</th><th title="Игры">И</th><th title="Победы">В</th><th title="Ничьи">Н</th>
+      <th title="Поражения">П</th><th title="Забито">ЗМ</th><th title="Пропущено">ПМ</th><th title="Разница">±</th><th title="Очки">О</th>
+      ${withForm ? '<th class="l">Форма</th>' : ""}</tr></thead>
     <tbody>${body}</tbody></table></div>`;
 }
 function scorersList(rows, { showTeam = true } = {}) {
   if (!rows.length) return empty("Голов пока нет");
-  return rows.map((r) => html`<div class="list-row">
-      <span class="pos ${r.rank <= 3 ? "top" : ""}">${r.rank}</span>
-      ${badge(r.team_name)}
-      <div class="grow">${playerLink(r.player_id, r.player_name)}${showTeam ? `<div class="muted">${esc(r.team_name)}</div>` : ""}</div>
-      <span class="muted" title="Ассисты">${r.assists} A</span>
-      <span class="num" title="Голы">${r.goals} ⚽</span>
-    </div>`).join("");
+  const medals = ["🥇", "🥈", "🥉"];
+  const playerRows = rows.map((r) => html`<a class="list-row" href="#/player/${r.player_id}">
+      ${medals[r.rank - 1]
+        ? `<span class="pos medal" role="img" aria-label="${r.rank}-е место">${medals[r.rank - 1]}</span>`
+        : `<span class="pos">${r.rank}</span>`}
+      ${badge(r.player_name)}
+      <div class="grow"><b>${esc(r.player_name)}</b>${showTeam ? `<div class="sub-line">${teamBadge(r.team_name, "sm")}<span>${esc(r.team_name)}</span></div>` : ""}</div>
+      <span class="num" title="Голы">${r.goals}</span>
+    </a>`).join("");
+  return `<div class="scorer-heading">Голы</div>${playerRows}`;
+}
+/** Small cards for the best players of a season: goals, assists, goals + assists. */
+function playerCards(rows) {
+  if (!rows.length) return empty("Голов в этом сезоне пока нет");
+  return `<div class="player-cards">${rows.map((r) => html`<a class="player-card" href="#/player/${r.player_id}">
+      ${badge(r.player_name)}<strong>${esc(r.player_name)}</strong>
+      <span class="sub-line">${teamBadge(r.team_name, "sm")}${esc(r.team_name)}</span>
+      <span class="nums"><span><b>${r.goals}</b>голы</span><span><b>${r.assists}</b>пасы</span><span><b>${r.goals + r.assists}</b>г+п</span></span>
+    </a>`).join("")}</div>`;
+}
+/** Tournament cards; numbers of teams and matches are filled in afterwards by fillTournamentCounts(). */
+function tournamentCards(tournaments) {
+  return tournaments.map((t) => html`<a class="tour-card ${esc(t.status)}" href="#/tournament/${t.id}">
+      <div class="top">${tourPill(t.status)}<span class="muted">${esc(t.season)}</span></div>
+      <h3>${esc(t.name)}</h3>
+      <div class="tour-meta">${fmtDay(t.start_date)} — ${fmtDay(t.end_date)}</div>
+      <div class="tour-meta" data-counts="${t.id}"><span>Команд: <b>…</b></span><span>Матчей: <b>…</b></span></div>
+      <span class="go">Открыть турнир →</span>
+    </a>`).join("");
+}
+function fillTournamentCounts(root) {
+  root.querySelectorAll("[data-counts]").forEach(async (box) => {
+    try {
+      const t = await api(`/tournaments/${box.dataset.counts}`);  // fresh: counts change when teams enter
+      box.innerHTML = `<span>Команд: <b>${t.team_count}</b></span><span>Матчей: <b>${t.match_count}</b></span>`;
+    } catch (_) { box.remove(); }
+  });
 }
 
 // ------------------------------------------------------------------ pages
+async function featuredMatch() {
+  const [live, upcoming, finished] = await Promise.all([
+    api("/matches?status=live&newest_first=true&limit=1"),
+    api(`/matches?status=scheduled&date_from=${encodeURIComponent(new Date().toISOString())}&limit=1`),
+    api("/matches?status=finished&newest_first=true&limit=1"),
+  ]);
+  return live[0] || upcoming[0] || finished[0];
+}
+
+function featuredCard(m, tournaments) {
+  if (!m) return `<div class="featured-empty"><strong>⚽ Матчей пока нет</strong>Как только администратор назначит матч, он появится здесь.</div>`;
+  const tournament = tournaments.find((t) => t.id === m.tournament_id);
+  const competition = tournament ? `${sideName(tournament)} ${tournament.season}` : "";
+  const context = [competition, m.stage || m.group_name || m.leg ? matchLabel(m) : ""].filter(Boolean).join(" · ");
+  const scheduled = m.status === "scheduled";
+  const kickoff = new Date(m.kickoff + "Z"); // The matches API returns naive UTC datetimes.
+  const date = scheduled
+    ? kickoff.toLocaleString("ru-RU", { timeZone: "Asia/Almaty", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) + " (Алматы)"
+    : fmtDay(m.kickoff);
+  const status = { live: "LIVE", scheduled: "Ближайший матч", finished: "Последний результат" }[m.status];
+  const pens = m.home_penalties != null && m.away_penalties != null
+    ? `<small>пен. ${m.home_penalties} : ${m.away_penalties}</small>` : "";
+  return html`<div class="featured-entry">${favoriteButton(m)}<a class="featured-match" href="#/match/${m.id}">
+    <div class="featured-meta"><strong class="featured-status ${m.status}">${status}</strong><span>${esc(context)}</span></div>
+    <div class="featured-fixture">
+      <div class="featured-team">${teamBadge(m.home_team_name)}<strong>${esc(m.home_team_name)}</strong></div>
+      <div class="featured-score">${scheduled ? "– : –" : `${m.home_score} : ${m.away_score}`}${pens}</div>
+      <div class="featured-team">${teamBadge(m.away_team_name)}<strong>${esc(m.away_team_name)}</strong></div>
+    </div>
+    <div class="featured-footer"><span>${esc(date)}</span><b>${scheduled ? "О матче" : "Обзор матча"} →</b></div>
+  </a></div>`;
+}
+
 async function pageHome() {
-  const [latest, scorers, tournaments] = await Promise.all([
-    api("/matches?newest_first=true&limit=40"),
+  const pageSize = 8;
+  const recentPage = (offset) => api(`/matches?newest_first=true&limit=${pageSize + 1}&offset=${offset}`);
+  const [latest, scorers, tournaments, featured] = await Promise.all([
+    recentPage(0),
     api("/stats/top-scorers?limit=10"),
     cached("/tournaments"),
+    featuredMatch(),
   ]);
-  const finals = await api("/matches?stage=Final&limit=100");
   const leagues = tournaments.filter((t) => t.name.includes("League"));
-  const leagueTables = await Promise.all(leagues.map((t) => api(`/tournaments/${t.id}/standings?stage_prefix=Tour`).catch(() => [])));
+  const seasons = [...new Set(tournaments.map(t => t.season))].sort().reverse();
+  const season = seasons[0];
+  // These requests don't depend on each other, so they run at the same time.
+  const [finals, leagueTables, seasonBest] = await Promise.all([
+    api("/matches?stage=Final&limit=100"),
+    Promise.all(leagues.map((t) => api(`/tournaments/${t.id}/standings?stage_prefix=Tour`).catch(() => []))),
+    season ? api(`/stats/top-scorers?limit=4&season=${encodeURIComponent(season)}`).catch(() => []) : [],
+  ]);
   const champions = [];
   for (const t of tournaments) {
     let champ = null;
@@ -213,35 +475,116 @@ async function pageHome() {
     if (!champ && li >= 0 && leagueTables[li][0]) champ = [leagueTables[li][0].team_id, leagueTables[li][0].team_name];
     if (champ) champions.push({ t, champ });
   }
-  const champsHtml = champions.map(({ t, champ }) => html`<div class="list-row">
-      <span class="icon">🏆</span>
-      <div class="grow"><a href="#/tournament/${t.id}">${esc(short(t))}</a></div>
-      ${teamLink(champ[0], champ[1])}
-    </div>`).join("");
+  const champsHtml = champions.length ? `<div class="champ-grid">${champions.map(({ t, champ }) => html`<div class="champ">
+      <span class="icon" aria-hidden="true">🏆</span>
+      <div class="grow"><a href="#/tournament/${t.id}" class="muted">${esc(short(t))}</a>${teamLink(champ[0], champ[1])}</div>
+    </div>`).join("")}</div>` : "";
+  // The newest league has a regular table; reuse the standings already loaded for "Чемпионы".
+  const byStart = [...tournaments].sort((x, y) => y.start_date.localeCompare(x.start_date));
+  const league = byStart.find((t) => leagues.includes(t));
+  const leagueRows = league ? leagueTables[leagues.indexOf(league)] : [];
+  let recent = latest.slice(0, pageSize);
   view.innerHTML = html`
-    <div class="hero">${badge("SDU Score", "lg")}<div><h1>SDU Score</h1>
-      <div class="sub">Результаты, таблицы и статистика студенческого футбола SDU · ${tournaments.length} турниров</div></div></div>
+    <div id="featured">${featuredCard(featured, tournaments)}</div>
     <div class="grid-2">
-      <div>${card("Последние матчи", matchesByDay(latest))}</div>
+      <div>${card("Последние матчи", html`
+        <div id="recent-matches">${matchesByDay(recent)}</div>
+        <div id="recent-error" class="alert error" role="alert" hidden></div>
+        <button class="recent-more" type="button" aria-controls="recent-matches"
+          ${latest.length > pageSize ? "" : "hidden"}>Показать ещё</button>`, moreLink("#/matches", "Все матчи"))}</div>
       <div>
-        ${card("Бомбардиры за всё время", scorersList(scorers))}
-        ${card("Чемпионы", champsHtml || empty("Нет данных"))}
+        ${card("Бомбардиры", `<div id="season-scorers" aria-live="polite">${scorersList(scorers)}</div>
+          <a class="card-foot" href="#/players">Статистика всех игроков →</a>`,
+          `<select id="scorer-season" aria-label="Сезон бомбардиров"><option value="">Все сезоны</option>
+            ${seasons.map(season => `<option value="${esc(season)}">${esc(season)}</option>`).join("")}</select>`)}
       </div>
-    </div>`;
+    </div>
+    ${league ? html`<div class="grid-2">
+      <div>${card(`Таблица · ${esc(league.name)} ${esc(league.season)}`, standingsTable(leagueRows.slice(0, 8), null, 3),
+        moreLink(`#/tournament/${league.id}/table`, "Полная таблица"))}</div>
+      <div>${card(`Лучшие игроки сезона ${esc(season)}`, playerCards(seasonBest), moreLink("#/players", "Все игроки"))}</div>
+    </div>` : ""}
+    <div class="section-title"><h2>Турниры</h2>${moreLink("#/tournaments", "Все турниры")}</div>
+    <div class="tour-grid fit" id="home-tournaments">${tournamentCards(byStart.slice(0, 4))}</div>
+    ${card("Чемпионы", champsHtml || empty("Нет данных"), `${champions.length} турниров`)}`;
+  fillTournamentCounts(view.querySelector("#home-tournaments"));
+  const seasonSelect = view.querySelector("#scorer-season");
+  const ranking = view.querySelector("#season-scorers");
+  seasonSelect.onchange = async () => {
+    const season = seasonSelect.value;
+    ranking.innerHTML = skeletonRows(6);
+    try {
+      const rows = season ? await api(`/stats/top-scorers?limit=10&season=${encodeURIComponent(season)}`) : scorers;
+      if (seasonSelect.value === season) ranking.innerHTML = scorersList(rows);
+    } catch (err) {
+      if (seasonSelect.value === season) ranking.innerHTML = empty(err.message);
+    }
+  };
+  // Example questions use real names from the scorers list (the assistant looks players up by name).
+  view.querySelector("#featured").after(matchAssistant(undefined, scorers.slice(0, 2).map((r, i) =>
+    i ? `Расскажи статистику игрока ${r.player_name}` : `Сколько голов забил ${r.player_name} в этом году?`)));
+  const list = view.querySelector("#recent-matches");
+  const more = view.querySelector(".recent-more");
+  const errorBox = view.querySelector("#recent-error");
+  let offset = recent.length;
+  more.onclick = async () => {
+    more.disabled = true;
+    errorBox.hidden = true;
+    try {
+      const next = await recentPage(offset);
+      const batch = next.slice(0, pageSize);
+      offset += batch.length;
+      const seen = new Set(recent.map((m) => m.id));
+      recent = recent.concat(batch.filter((m) => !seen.has(m.id)));
+      list.innerHTML = matchesByDay(recent);
+      more.hidden = next.length <= pageSize;
+    } catch (err) {
+      errorBox.textContent = err.message;
+      errorBox.hidden = false;
+    } finally {
+      more.disabled = false;
+    }
+  };
+  if (featured?.status === "live") {
+    const slot = view.querySelector("#featured");
+    async function refreshFeatured() {
+      if (!slot.isConnected) return;
+      try {
+        const match = await featuredMatch();
+        if (!slot.isConnected) return;
+        const markup = featuredCard(match, tournaments);
+        if (slot.innerHTML !== markup) slot.innerHTML = markup;
+        if (match?.status !== "live") return;
+      } catch (_) { /* Keep the last score until the next update. */ }
+      if (slot.isConnected) liveTimer = setTimeout(refreshFeatured, 20000);
+    }
+    liveTimer = setTimeout(refreshFeatured, 20000);
+  }
 }
 
 function short(t) {
   return `${t.name.includes("Cup") ? "SFC" : t.name.includes("League") ? "SFL" : t.name} ${t.season}`;
 }
 
+const TOURNAMENT_FILTERS = [["", "Все"], ["upcoming", "Предстоящие"], ["ongoing", "Идут"], ["finished", "Завершённые"]];
+
 async function pageTournaments() {
   const tournaments = await cached("/tournaments");
-  const list = card("Все турниры", tournaments.map((t) => html`<a class="list-row" href="#/tournament/${t.id}">
-      ${badge(short(t))}<div class="grow"><b>${esc(t.name)}</b> <span class="muted">${esc(t.season)}</span>
-      <div class="muted">${fmtDay(t.start_date)} — ${fmtDay(t.end_date)}</div></div>
-      <span class="pill ${t.status === "finished" ? "ok" : ""}">${STATUS_RU[t.status]}</span></a>`).join("") || empty("Турниров пока нет"),
-    `${tournaments.length}`);
-  if (!isAdmin()) { view.innerHTML = list; return; }
+  const status = new URLSearchParams(location.hash.split("?")[1] || "").get("status") || "";
+  const shown = tournaments.filter((t) => !status || t.status === status);
+  const chips = `<div class="chips" role="group" aria-label="Фильтр по статусу">${TOURNAMENT_FILTERS.map(([value, label]) => {
+    const count = value ? tournaments.filter((t) => t.status === value).length : tournaments.length;
+    return `<button type="button" data-status="${value}" class="${value === status ? "active" : ""}" aria-pressed="${value === status}">${label} · ${count}</button>`;
+  }).join("")}</div>`;
+  const list = card("Турниры", chips + (shown.length ? `<div class="tour-grid">${tournamentCards(shown)}</div>`
+    : empty(status ? "Турниров с таким статусом нет" : "Турниров пока нет")), `${shown.length} из ${tournaments.length}`);
+  const wire = () => {
+    view.querySelectorAll("[data-status]").forEach((b) => b.onclick = () => {
+      location.hash = "#/tournaments" + (b.dataset.status ? `?status=${b.dataset.status}` : "");
+    });
+    fillTournamentCounts(view);
+  };
+  if (!isAdmin()) { view.innerHTML = list; wire(); return; }
   const today = new Date().toISOString().slice(0, 10);
   view.innerHTML = html`<div class="grid-2"><div>${list}</div><div>
     ${card("Новый турнир", html`<form class="form" id="tournament-form">
@@ -258,11 +601,13 @@ async function pageTournaments() {
       <button class="btn primary" type="submit">Создать турнир</button>
       <div class="hint">Дальше: заявите команды, начните турнир и назначайте матчи на вкладке «Управление».</div>
     </form>`)}</div></div>`;
+  wire();
   onSubmit(view.querySelector("#tournament-form"), async (data) => {
     const body = compact(data);
     if (body.max_teams) body.max_teams = Number(body.max_teams);
     const t = await api("/tournaments", { method: "POST", json: body });
     refreshTournaments();
+    toast(`Турнир «${t.name}» создан`);
     location.hash = `#/tournament/${t.id}/manage`;
   });
 }
@@ -278,13 +623,13 @@ function tournamentAdmin(t, enrolled, allTeams) {
     finished: "Турнир завершён, изменения закрыты.",
   }[t.status];
   const statusCard = card("Статус турнира", html`
-    <div class="pad"><span class="pill ${t.status === "finished" ? "ok" : ""}">${STATUS_RU[t.status]}</span>
+    <div class="pad">${tourPill(t.status)}
       · команд ${enrolled.length} из ${t.max_teams} · матчей ${t.match_count}<div class="hint">${hint}</div></div>
     <div class="actions-bar">${next ? `<button class="btn primary" data-t-action="${next[0]}">${next[1]}</button>` : ""}
       <button class="btn danger" data-t-action="delete">Удалить турнир</button></div>
     <div class="alert alert-box" id="t-alert" hidden></div>`);
 
-  const rows = enrolled.map((x) => html`<div class="list-row">${badge(x.name)}<div class="grow"><a href="#/team/${x.id}">${esc(x.name)}</a></div>
+  const rows = enrolled.map((x) => html`<div class="list-row">${teamBadge(x.name)}<div class="grow"><a href="#/team/${x.id}">${esc(x.name)}</a></div>
       ${open ? `<button class="btn small danger" data-withdraw="${x.id}">Снять</button>` : ""}</div>`).join("");
   const options = allTeams.filter((x) => !enrolledIds.has(x.id)).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
   const teamsCard = card("Участники", (rows || empty("Пока никто не заявлен")) + (open ? html`
@@ -319,31 +664,36 @@ function tournamentAdmin(t, enrolled, allTeams) {
 function wireTournamentAdmin(t) {
   const alertBox = view.querySelector("#t-alert");
   const reload = () => pageTournament(t.id, "manage");
+  const done = { start: "Турнир начат", finish: "Турнир завершён" };
   view.querySelectorAll("[data-t-action]").forEach((b) => b.onclick = async () => {
     const action = b.dataset.tAction;
-    if (action === "delete" && !confirm(`Удалить турнир «${t.name} ${t.season}»?`)) return;
-    if (action === "finish" && !confirm("Завершить турнир? После этого матчи назначать нельзя.")) return;
+    if (action === "delete" && !(await confirmDialog(`Удалить турнир «${t.name} ${t.season}»?`))) return;
+    if (action === "finish" && !(await confirmDialog("Завершить турнир? После этого матчи назначать нельзя.",
+      { confirmText: "Завершить", danger: false }))) return;
     b.disabled = true;
     try {
       if (action === "delete") {
         await api(`/tournaments/${t.id}`, { method: "DELETE" });
         refreshTournaments();
+        toast("Турнир удалён");
         location.hash = "#/tournaments";
         return;
       }
       await api(`/tournaments/${t.id}/${action}`, { method: "POST" });
       refreshTournaments();
+      toast(done[action]);
       await reload();
     } catch (err) { showAlert(alertBox, err.message); b.disabled = false; }
   });
   view.querySelectorAll("[data-withdraw]").forEach((b) => b.onclick = async () => {
     b.disabled = true;
-    try { await api(`/tournaments/${t.id}/teams/${b.dataset.withdraw}`, { method: "DELETE" }); await reload(); }
+    try { await api(`/tournaments/${t.id}/teams/${b.dataset.withdraw}`, { method: "DELETE" }); toast("Команда снята с турнира"); await reload(); }
     catch (err) { showAlert(alertBox, err.message); b.disabled = false; }
   });
   const enrollForm = view.querySelector("#enroll-form");
   if (enrollForm) onSubmit(enrollForm, async ({ team_id }) => {
     await api(`/tournaments/${t.id}/teams`, { method: "POST", json: { team_id: Number(team_id) } });
+    toast("Команда заявлена");
     await reload();
   });
   const matchForm = view.querySelector("#match-form");
@@ -353,6 +703,7 @@ function wireTournamentAdmin(t) {
     body.away_team_id = Number(body.away_team_id);
     body.kickoff = toKickoff(body.kickoff);
     const m = await api(`/tournaments/${t.id}/matches`, { method: "POST", json: body });
+    toast("Матч назначен");
     location.hash = `#/match/${m.id}`;
   });
 }
@@ -395,7 +746,7 @@ async function pageTournament(id, tab = "matches") {
   view.innerHTML = html`
     <div class="hero">${badge(short(t), "lg")}<div><h1>${esc(t.name)} ${esc(t.season)}</h1>
       <div class="sub">${fmtDay(t.start_date)} — ${fmtDay(t.end_date)} · ${t.team_count} команд · ${t.match_count} матчей
-      · <span class="pill ${t.status === "finished" ? "ok" : ""}">${STATUS_RU[t.status]}</span></div></div></div>
+      · ${tourPill(t.status)}</div></div></div>
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "active" : ""}">${l}</button>`).join("")}</div>
     ${body}`;
   view.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { location.hash = `#/tournament/${id}/${b.dataset.tab}`; });
@@ -406,6 +757,46 @@ async function pageTournament(id, tab = "matches") {
   markSidebar(id);
 }
 
+/** The collapsible AI assistant (POST /assistant/ask). `examples` are clickable sample questions. */
+function matchAssistant(matchId, examples = []) {
+  const panel = document.createElement("details");
+  panel.className = "card match-assistant";
+  panel.dataset.match = String(matchId);
+  panel.innerHTML = html`<summary>
+      <span class="assistant-mark" aria-hidden="true">✦</span>
+      <span class="assistant-heading"><small>ИИ-помощник</small><strong>${matchId ? "Спросить о матче или игроке" : "Спросить об игроке"}</strong></span>
+    </summary>
+    <form class="form">
+      <label>Ваш вопрос<input type="text" name="question" maxlength="600" required
+        placeholder="${esc(examples[0] || "Задайте вопрос о матче или игроке")}" autocomplete="off"></label>
+      ${examples.length ? `<div class="assistant-examples" aria-label="Примеры вопросов">${examples.map((q) =>
+        `<button type="button" data-example="${esc(q)}">${esc(q)}</button>`).join("")}</div>` : ""}
+      <button class="btn primary" type="submit">Спросить</button>
+      <div class="alert" role="alert" hidden></div>
+    </form>
+    <div class="assistant-result" aria-live="polite"></div>`;
+  const output = panel.querySelector(".assistant-result");
+  const input = panel.querySelector("input[name=question]");
+  panel.querySelectorAll("[data-example]").forEach((b) => b.onclick = () => { input.value = b.dataset.example; input.focus(); });
+  let previousPlayerId;
+  onSubmit(panel.querySelector("form"), async ({ question }) => {
+    output.innerHTML = '<div class="thinking"><span class="spinner" aria-hidden="true"></span>Ищу ответ в базе SDU Score…</div>';
+    try {
+      const { answer, sources } = await api("/assistant/ask", {
+        method: "POST", json: { match_id: matchId, previous_player_id: previousPlayerId, question: question.trim() },
+      });
+      const playerSource = sources.length === 1 && /^#\/player\/(\d+)$/.exec(sources[0].href);
+      previousPlayerId = playerSource ? Number(playerSource[1]) : undefined;
+      output.innerHTML = html`<p>${esc(answer)}</p>${sources.length ? `<div class="assistant-sources">Источник:
+        ${sources.map((s) => `<a class="link" href="${esc(s.href)}">${esc(s.label)}</a>`).join(" · ")}</div>` : ""}`;
+    } catch (err) {
+      output.textContent = "";
+      throw err;
+    }
+  });
+  return panel;
+}
+
 async function pageMatch(id) {
   const m = await api(`/matches/${id}`);
   const tournament = (await cached("/tournaments")).find((t) => t.id === m.tournament_id);
@@ -414,7 +805,6 @@ async function pageMatch(id) {
   const [homePlayers, awayPlayers] = editingEvents
     ? await Promise.all([api(`/teams/${m.home_team_id}/players`), api(`/teams/${m.away_team_id}/players`)])
     : [[], []];
-  const w = winner(m);
   const events = [...m.events].sort((a, b) => (a.minute ?? 999) - (b.minute ?? 999) || a.id - b.id);
   let h = 0, a = 0, halfShown = false;
   halfShown = !events.some((e) => e.minute && e.minute <= 20);  // no divider if nothing happened before half-time
@@ -441,21 +831,55 @@ async function pageMatch(id) {
   const h2h = (await api(`/matches?team_id=${m.home_team_id}&limit=1000&newest_first=true`))
     .filter((x) => x.id !== m.id && [x.home_team_id, x.away_team_id].includes(m.away_team_id));
   const pens = m.home_penalties != null ? `<div class="status">Серия пенальти ${m.home_penalties}:${m.away_penalties}</div>` : "";
-  view.innerHTML = html`
-    <section class="card">
+  if (location.hash.split("?")[0] !== `#/match/${id}`) return;
+  // The scoreboard refreshes during live matches. Keep the question and answer mounted.
+  if (view.querySelector(".match-assistant")?.dataset.match !== String(m.id)) {
+    view.innerHTML = '<div id="match-header"></div><div id="match-body"></div>';
+    view.querySelector("#match-header").after(matchAssistant(m.id,
+      ["Кто забил в этом матче?", "Кто получил карточку в этом матче?", "Кто лучший бомбардир турнира?"]));
+  }
+  const statusText = m.status === "live" ? '<span class="pill live">● LIVE</span>' : STATUS_RU[m.status];
+  view.querySelector("#match-header").innerHTML = html`
+    <section class="card match-card">
       <div class="card-head"><a href="#/tournament/${m.tournament_id}">${esc(tournament ? `${tournament.name} ${tournament.season}` : "Турнир")}</a>
-        <small>${esc(matchLabel(m))} · ${fmtDay(m.kickoff)}${fmtTime(m.kickoff) ? `, ${fmtTime(m.kickoff)}` : ""} · ${esc(m.venue)}</small></div>
+        <small>${esc(matchLabel(m))} · ${fmtDay(m.kickoff)}${fmtTime(m.kickoff) ? `, ${fmtTime(m.kickoff)}` : ""} · ${esc(m.venue)}</small>${favoriteButton(m)}</div>
       <div class="scoreboard">
-        <a class="side" href="#/team/${m.home_team_id}">${badge(m.home_team_name, "xl")}${esc(m.home_team_name)}</a>
+        <a class="side" href="#/team/${m.home_team_id}">${teamBadge(m.home_team_name, "xl")}${esc(m.home_team_name)}</a>
         <div><div class="big">${m.status === "scheduled" ? "– : –" : `${m.home_score} : ${m.away_score}`}</div>
-          <div class="status">${STATUS_RU[m.status]}${w && w !== "draw" ? "" : ""}</div>${pens}</div>
-        <a class="side" href="#/team/${m.away_team_id}">${badge(m.away_team_name, "xl")}${esc(m.away_team_name)}</a>
+          <div class="status">${statusText}</div>${pens}</div>
+        <a class="side" href="#/team/${m.away_team_id}">${teamBadge(m.away_team_name, "xl")}${esc(m.away_team_name)}</a>
       </div>
-    </section>
+      ${["scheduled", "finished"].includes(m.status) ? `<div class="actions-bar fixture-actions">
+        <button type="button" class="btn" id="preview-match">✦ Предматчевый ИИ-обзор</button>
+        ${m.status === "finished" ? '<button type="button" class="btn" id="share-result">Поделиться результатом</button>' : ""}
+      </div><div id="fixture-preview" class="assistant-result" aria-live="polite"></div>` : ""}
+    </section>`;
+  const preview = view.querySelector("#preview-match");
+  if (preview) preview.onclick = async () => {
+    const output = view.querySelector("#fixture-preview");
+    preview.disabled = true;
+    output.innerHTML = '<div class="thinking"><span class="spinner" aria-hidden="true"></span>Готовлю обзор…</div>';
+    try {
+      const { answer, sources } = await api(`/assistant/matches/${m.id}/preview`, { method: "POST" });
+      output.innerHTML = `<p>${esc(answer)}</p>${sources.length ? `<details class="assistant-sources">
+        <summary>Матчи для обзора (${sources.length})</summary>${sources.map(source =>
+          `<div><a class="link" href="${esc(source.href)}">${esc(source.label)}</a></div>`).join("")}</details>` : ""}`;
+      preview.hidden = true;
+    } catch (err) { output.textContent = err.message; preview.disabled = false; }
+  };
+  const share = view.querySelector("#share-result");
+  if (share) share.onclick = () => openResultCard(m, tournament);
+  view.querySelector("#match-body").innerHTML = html`
     ${admin ? matchAdminCard(m, homePlayers, awayPlayers) : ""}
     <div class="grid-2">
-      <div>${card("События матча", events.length ? `<div class="timeline">${rows}</div>` : empty("Событий нет"))}</div>
-      <div>${card("Личные встречи", h2h.length ? h2h.slice(0, 10).map((x) => matchRow(x, { showDate: true })).join("") : empty("Раньше не встречались"))}</div>
+      <div>${card("События матча", events.length ? `<div class="timeline">${rows}</div>
+        <div class="legend"><span>⚽ гол</span><span><span class="card-y"></span> жёлтая</span><span><span class="card-r"></span> красная</span>
+          <span>пас — голевая передача</span></div>` : empty(m.status === "scheduled" ? "Матч ещё не начался" : "Событий нет"))}</div>
+      <div>
+        ${events.length ? card("Статистика матча", matchStats(m, events) +
+          '<div class="legend">Посчитано по событиям в протоколе; счёт на табло — официальный.</div>') : ""}
+        ${card("Личные встречи", h2h.length ? h2h.slice(0, 10).map((x) => matchRow(x, { showDate: true })).join("") : empty("Раньше не встречались"))}
+      </div>
     </div>`;
   if (admin) wireMatchAdmin(m);
   markSidebar(m.tournament_id);
@@ -463,6 +887,25 @@ async function pageMatch(id) {
   if (m.status === "live" && !admin) {  // visitors see new goals and cards without reloading
     liveTimer = setTimeout(() => { if (location.hash === `#/match/${id}`) pageMatch(id).catch(() => {}); }, 20000);
   }
+}
+
+/** Home vs away numbers counted from the recorded events (goals, assists, own goals, cards). */
+function matchStats(m, events) {
+  const side = (e) => (e.team_id === m.home_team_id ? "home" : "away");
+  const other = (s) => (s === "home" ? "away" : "home");
+  const rows = [
+    ["Голы в протоколе", (e) => (e.type === "goal" ? side(e) : e.type === "own_goal" ? other(side(e)) : null)],
+    ["Голевые передачи", (e) => (e.type === "goal" && e.assist_player_id ? side(e) : null)],
+    ["Автоголы", (e) => (e.type === "own_goal" ? side(e) : null)],
+    ["Жёлтые карточки", (e) => (e.type === "yellow_card" ? side(e) : null)],
+    ["Красные карточки", (e) => (e.type === "red_card" ? side(e) : null)],
+  ];
+  return `<div class="mstats">${rows.map(([label, pick]) => {
+    const n = { home: 0, away: 0 };
+    for (const e of events) { const s = pick(e); if (s) n[s]++; }
+    const bar = n.home + n.away ? `<i style="flex:${n.home}"></i><i style="flex:${n.away}"></i>` : '<i class="none" style="flex:1"></i>';
+    return `<div class="mstat"><b>${n.home}</b><span>${label}</span><b>${n.away}</b><div class="bar" aria-hidden="true">${bar}</div></div>`;
+  }).join("")}</div>`;
 }
 
 // ------------------------------------------------------------------ admin: running a match live
@@ -518,19 +961,27 @@ function matchAdminCard(m, homePlayers, awayPlayers) {
 function wireMatchAdmin(m) {
   const alertBox = view.querySelector("#m-alert");
   const reload = () => pageMatch(m.id);
-  const confirmText = { delete: "Удалить матч?", cancel: "Отменить матч?", finish: "Завершить матч? После этого счёт изменить нельзя." };
+  const confirmText = {
+    delete: ["Удалить матч?", "Удалить", true],
+    cancel: ["Отменить матч?", "Отменить матч", true],
+    finish: ["Завершить матч? После этого счёт изменить нельзя.", "Завершить", false],
+  };
+  const done = { start: "Матч начался", cancel: "Матч отменён", finish: "Матч завершён" };
   view.querySelectorAll("[data-m-action]").forEach((b) => b.onclick = async () => {
     const action = b.dataset.mAction;
-    if (confirmText[action] && !confirm(confirmText[action])) return;
+    const ask = confirmText[action];
+    if (ask && !(await confirmDialog(ask[0], { confirmText: ask[1], danger: ask[2] }))) return;
     b.disabled = true;
     try {
       if (action === "delete") {
         await api(`/matches/${m.id}`, { method: "DELETE" });
+        toast("Матч удалён");
         location.hash = `#/tournament/${m.tournament_id}/manage`;
         return;
       }
       await api(`/matches/${m.id}/${action}`, { method: "POST" });
       lastMinute = "";
+      toast(done[action]);
       await reload();
     } catch (err) { showAlert(alertBox, err.message); b.disabled = false; }
   });
@@ -540,6 +991,7 @@ function wireMatchAdmin(m) {
     for (const key of ["minute", "player_id", "assist_player_id"]) if (body[key]) body[key] = Number(body[key]);
     await api(`/matches/${m.id}/events`, { method: "POST", json: body });
     lastMinute = String(body.minute);
+    toast("Событие добавлено");
     await reload();
   });
   const rescheduleForm = view.querySelector("#reschedule-form");
@@ -547,12 +999,13 @@ function wireMatchAdmin(m) {
     const body = compact(data);
     body.kickoff = toKickoff(body.kickoff);
     await api(`/matches/${m.id}`, { method: "PATCH", json: body });
+    toast("Матч перенесён");
     await reload();
   });
   view.querySelectorAll("[data-del-event]").forEach((b) => b.onclick = async () => {
-    if (!confirm("Удалить это событие?")) return;
+    if (!(await confirmDialog("Удалить это событие?"))) return;
     b.disabled = true;
-    try { await api(`/matches/${m.id}/events/${b.dataset.delEvent}`, { method: "DELETE" }); await reload(); }
+    try { await api(`/matches/${m.id}/events/${b.dataset.delEvent}`, { method: "DELETE" }); toast("Событие удалено"); await reload(); }
     catch (err) { showAlert(view.querySelector("#event-form .alert"), err.message); b.disabled = false; }
   });
 }
@@ -565,9 +1018,16 @@ async function pageTeam(id) {
   const recent = [...matches].reverse();
   const form = computeForm(matches)[team.id] || [];
   const their = tournaments.filter((t) => team.tournament_ids.includes(t.id));
+  // Managers already see the roster (with delete buttons) in "Управление командой"; everyone else gets this one.
+  const roster = canManageTeam(team) ? "" : card("Состав", team.players.length
+    ? `<div class="roster">${[...team.players].sort((x, y) => (x.jersey_number ?? 999) - (y.jersey_number ?? 999)).map((p) => html`
+        <a class="list-row" href="#/player/${p.id}"><span class="pos">${p.jersey_number ?? "–"}</span>
+          <div class="grow"><b>${esc(p.full_name)}</b></div>
+          ${p.position ? `<span class="pill">${esc(POSITION_RU[p.position] || p.position)}</span>` : ""}</a>`).join("")}</div>`
+    : empty("Состав пока не заполнен"), `${team.players.length} игроков`);
   view.innerHTML = html`
-    <div class="hero">${badge(team.name, "xl")}<div><h1>${esc(team.name)}</h1>
-      <div class="sub">${team.faculty ? esc(team.faculty.name) + " · " : ""}${their.length} турниров · ${team.players.length} игроков
+    <div class="hero">${teamBadge(team.name, "xl")}<div><h1>${esc(team.name)}</h1>
+      <div class="sub">${team.faculty ? esc(team.faculty.name) + " · " : ""}${team.coach_name ? `тренер ${esc(team.coach_name)} · ` : ""}${their.length} турниров · ${team.players.length} игроков
       ${form.length ? ` · форма <span class="form">${form.slice(-5).map((f) => `<i class="${f.r}">${{ W: "В", D: "Н", L: "П" }[f.r]}</i>`).join("")}</span>` : ""}</div></div></div>
     ${card("Статистика за всё время", `<div class="stat-grid">
       ${[["Матчи", stats.played], ["Победы", stats.wins], ["Ничьи", stats.draws], ["Поражения", stats.losses],
@@ -576,8 +1036,9 @@ async function pageTeam(id) {
         .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`)}
     ${teamManageCard(team, users, tournaments)}
     <div class="grid-2">
-      <div>${card("Матчи", recent.length ? recent.slice(0, 40).map((m) => matchRow(m, { showDate: true })).join("") : empty("Матчей нет"), `${matches.length}`)}</div>
+      <div>${card("История матчей", recent.length ? recent.slice(0, 40).map((m) => matchRow(m, { showDate: true })).join("") : empty("Матчей нет"), `${matches.length}`)}</div>
       <div>
+        ${roster}
         ${card("Лучшие бомбардиры", scorersList(scorers, { showTeam: false }))}
         ${card("Турниры", their.map((t) => `<a class="list-row" href="#/tournament/${t.id}">${badge(short(t))}<div class="grow">${esc(t.name)} ${esc(t.season)}</div></a>`).join("") || empty("—"))}
       </div>
@@ -591,19 +1052,172 @@ async function pagePlayer(id) {
     api(`/players/${id}/stats`), api(`/players/${id}/matches`), api(`/teams/${player.team_id}`),
   ]);
   view.innerHTML = html`
-    <div class="hero">${badge(player.full_name, "xl")}<div><h1>${esc(player.full_name)}</h1>
-      <div class="sub">${teamLink(team.id, team.name)}${player.position ? ` · ${esc(player.position)}` : ""}${player.jersey_number ? ` · #${player.jersey_number}` : ""}</div>
+    <div class="hero">${badge(player.full_name, "xl")}<div><h1>${esc(player.full_name)}
+        ${player.jersey_number ? `<span class="jersey" title="Номер">${player.jersey_number}</span>` : ""}</h1>
+      <div class="sub">${teamLink(team.id, team.name)}${player.position ? ` · ${esc(POSITION_RU[player.position] || player.position)}` : ""}</div>
       ${stats.teams.length > 1 ? `<div class="sub">Также играл за: ${stats.teams.slice(1).map((t) => `<a href="#/team/${t.id}">${esc(t.name)}</a>`).join(", ")}</div>` : ""}</div></div>
     ${card("Статистика", `<div class="stat-grid">
       ${[["Голы", stats.goals], ["Ассисты", stats.assists], ["Гол+пас", stats.goals + stats.assists], ["Матчи с событиями", stats.matches_with_events],
         ["Жёлтые", stats.yellow_cards], ["Красные", stats.red_cards], ["Автоголы", stats.own_goals]]
         .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`)}
-    ${card("Матчи", matches.length ? matches.map((m) => matchRow(m, { showDate: true })).join("") : empty("Нет матчей"))}`;
+    ${card("История матчей", matches.length ? matches.map((m) => matchRow(m, { showDate: true })).join("") : empty("Нет матчей"), `${matches.length}`)}`;
 }
 
+/** Switch between the Teams and Players pages. */
+const peopleTabs = (active) => `<nav class="tabs" aria-label="Раздел">${[["#/teams", "Команды"], ["#/players", "Игроки"]]
+  .map(([href, label]) => `<a href="${href}" class="${href === active ? "active" : ""}"${href === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>`;
+
 async function pageTeams() {
-  const teams = await cached("/teams");
-  view.innerHTML = card("Команды", `<div class="team-grid">${teams.map((t) => `<a href="#/team/${t.id}">${badge(t.name)}<span>${esc(t.name)}</span></a>`).join("")}</div>`, `${teams.length}`);
+  const [teams, faculties] = await Promise.all([cached("/teams"), cached("/faculties")]);
+  const facultyCode = Object.fromEntries(faculties.map((f) => [f.id, f.code]));
+  view.innerHTML = peopleTabs("#/teams") + card("Команды", html`
+    <div class="filters">
+      <input id="team-filter" class="input" type="search" aria-label="Поиск команды по названию"
+        placeholder="Поиск команды по названию…" aria-controls="team-results">
+      ${faculties.length ? `<select id="team-faculty" class="select" aria-label="Факультет"><option value="">Все факультеты</option>
+        ${faculties.map((f) => `<option value="${f.id}">${esc(f.code)} — ${esc(f.name)}</option>`).join("")}</select>` : ""}
+    </div>
+    <div id="team-results"></div>`, '<span id="team-count" aria-live="polite"></span>');
+  const input = view.querySelector("#team-filter");
+  const faculty = view.querySelector("#team-faculty");
+  const results = view.querySelector("#team-results");
+  const count = view.querySelector("#team-count");
+
+  function filterTeams() {
+    const query = input.value.trim().toLowerCase();
+    const fid = faculty?.value || "";
+    const matches = teams.filter((team) => team.name.toLowerCase().includes(query) && (!fid || String(team.faculty_id) === fid));
+    count.textContent = matches.length === teams.length ? String(teams.length) : `${matches.length} из ${teams.length}`;
+    results.innerHTML = matches.length
+      ? `<div class="team-grid">${matches.map((t) => html`<a href="#/team/${t.id}">${teamBadge(t.name)}
+          <span>${esc(t.name)}${facultyCode[t.faculty_id] ? `<small>${esc(facultyCode[t.faculty_id])}</small>` : ""}</span></a>`).join("")}</div>`
+      : empty(query || fid ? "Команды не найдены" : "Команд пока нет");
+  }
+  input.addEventListener("input", filterTeams);
+  faculty?.addEventListener("change", filterTeams);
+  filterTeams();
+}
+
+function playerStatsTable(rows) {
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>#</th><th class="l">Игрок</th><th class="l">Команда</th><th title="Голы">Голы</th><th title="Голевые передачи">Пасы</th><th title="Голы + передачи">Г+П</th></tr></thead>
+    <tbody>${rows.map((r, i) => html`<tr>
+      <td><span class="pos ${i < 3 ? "top" : ""}">${i + 1}</span></td>
+      <td class="l"><a class="team-cell" href="#/player/${r.player_id}">${badge(r.player_name)}<b>${esc(r.player_name)}</b></a></td>
+      <td class="l">${teamLink(r.team_id, r.team_name)}</td>
+      <td><b>${r.goals}</b></td><td>${r.assists}</td><td>${r.goals + r.assists}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+async function pagePlayers() {
+  const [teams, tournaments] = await Promise.all([cached("/teams"), cached("/tournaments")]);
+  const teamName = Object.fromEntries(teams.map((t) => [t.id, t.name]));
+  const seasons = [...new Set(tournaments.map((t) => t.season))].sort().reverse();
+  view.innerHTML = peopleTabs("#/players") + card("Игроки", html`
+    <div class="filters">
+      <input id="player-search" class="input" type="search" placeholder="Поиск игрока по имени…" aria-label="Поиск игрока по имени">
+      <select id="player-team" class="select" aria-label="Команда"><option value="">Все команды</option>
+        ${[...teams].sort((x, y) => x.name.localeCompare(y.name)).map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>
+      <select id="player-season" class="select" aria-label="Сезон"><option value="">Все сезоны</option>
+        ${seasons.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select>
+      <select id="player-sort" class="select" aria-label="Сортировка"><option value="goals">По голам</option><option value="assists">По передачам</option></select>
+    </div>
+    <div id="player-results" aria-live="polite">${skeletonRows(8)}</div>`);
+  const search = view.querySelector("#player-search");
+  const team = view.querySelector("#player-team");
+  const season = view.querySelector("#player-season");
+  const sort = view.querySelector("#player-sort");
+  const box = view.querySelector("#player-results");
+  let request = 0, timer;
+
+  async function update() {
+    const mine = ++request;  // only the newest answer is shown when the user types quickly
+    const q = search.value.trim();
+    const byName = q.length >= 2;
+    season.disabled = sort.disabled = byName;  // a name search lists players, not statistics
+    box.innerHTML = skeletonRows(6);
+    try {
+      if (byName) {
+        const params = new URLSearchParams({ search: q });
+        if (team.value) params.set("team_id", team.value);
+        const players = await api(`/players?${params}`);
+        if (mine !== request) return;
+        box.innerHTML = players.length ? players.slice(0, 100).map((p) => html`<a class="list-row" href="#/player/${p.id}">
+            ${badge(p.full_name)}<div class="grow"><b>${esc(p.full_name)}</b>
+            <div class="sub-line">${teamBadge(teamName[p.team_id] || "?", "sm")}${esc(teamName[p.team_id] || "")}</div></div>
+            ${p.position ? `<span class="pill">${esc(POSITION_RU[p.position] || p.position)}</span>` : ""}
+            ${p.jersey_number ? `<span class="pos" title="Номер">${p.jersey_number}</span>` : ""}</a>`).join("")
+          : empty("Игроки не найдены");
+        return;
+      }
+      const params = new URLSearchParams({ limit: "100" });
+      if (team.value) params.set("team_id", team.value);
+      if (season.value) params.set("season", season.value);
+      const rows = await api(`/stats/top-scorers?${params}`);
+      if (mine !== request) return;
+      const key = sort.value;
+      rows.sort((x, y) => y[key] - x[key] || y.goals - x.goals || y.assists - x.assists);
+      box.innerHTML = rows.length ? playerStatsTable(rows) +
+          '<div class="legend">Показаны игроки, забившие хотя бы один гол (до 100). Чтобы найти любого игрока, введите имя.</div>'
+        : empty("С такими фильтрами голов нет");
+    } catch (err) {
+      if (mine === request) box.innerHTML = empty(err.message);
+    }
+  }
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(update, 300); });
+  [team, season, sort].forEach((select) => select.addEventListener("change", update));
+  await update();
+}
+
+const MATCH_FILTERS = [["", "Все"], ["finished", "Завершённые"], ["live", "Live"], ["scheduled", "Запланированные"], ["cancelled", "Отменённые"]];
+
+async function pageMatches() {
+  const tournaments = await cached("/tournaments");
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const status = params.get("status") || "";
+  const tid = params.get("tournament") || "";
+  const go = (changes) => {  // filters live in the address, so the back button and links keep them
+    const next = new URLSearchParams();
+    for (const [key, value] of Object.entries({ status, tournament: tid, ...changes })) if (value) next.set(key, value);
+    location.hash = "#/matches" + (next.toString() ? `?${next}` : "");
+  };
+  view.innerHTML = card("Все матчи", html`
+    <div class="filters">
+      <div class="chips" role="group" aria-label="Статус матча">${MATCH_FILTERS.map(([value, label]) =>
+        `<button type="button" data-mstatus="${value}" class="${value === status ? "active" : ""}" aria-pressed="${value === status}">${label}</button>`).join("")}</div>
+      <select id="match-tournament" class="select" aria-label="Турнир"><option value="">Все турниры</option>
+        ${tournaments.map((t) => `<option value="${t.id}" ${String(t.id) === tid ? "selected" : ""}>${esc(t.name)} ${esc(t.season)}</option>`).join("")}</select>
+    </div>
+    <div id="all-matches">${skeletonRows(8)}</div>
+    <div class="alert error alert-box" role="alert" hidden></div>
+    <button class="recent-more" type="button" hidden>Показать ещё</button>`);
+  view.querySelectorAll("[data-mstatus]").forEach((b) => b.onclick = () => go({ status: b.dataset.mstatus }));
+  view.querySelector("#match-tournament").onchange = (e) => go({ tournament: e.target.value });
+  const list = view.querySelector("#all-matches");
+  const errorBox = view.querySelector(".alert");
+  const more = view.querySelector(".recent-more");
+  const pageSize = 20;
+  let shown = [];
+  async function loadMore() {
+    more.disabled = true;
+    errorBox.hidden = true;
+    try {
+      const query = new URLSearchParams({ newest_first: "true", limit: String(pageSize + 1), offset: String(shown.length) });
+      if (status) query.set("status", status);
+      if (tid) query.set("tournament_id", tid);
+      const next = await api(`/matches?${query}`);
+      shown = shown.concat(next.slice(0, pageSize));
+      list.innerHTML = matchesByDay(shown);
+      more.hidden = next.length <= pageSize;
+    } catch (err) {
+      if (!shown.length) list.innerHTML = "";
+      errorBox.textContent = err.message;
+      errorBox.hidden = false;
+    } finally {
+      more.disabled = false;
+    }
+  }
+  more.onclick = loadMore;
+  await loadMore();
 }
 
 // ------------------------------------------------------------------ accounts: forms
@@ -626,7 +1240,65 @@ function onSubmit(form, handler) {
   });
 }
 const compact = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== "" && v != null));
-const authBox = (title, body) => `<div class="auth-wrap">${card(title, body)}</div>`;
+const authBox = (title, body) => `<div class="auth-wrap">${card(title, html`
+  ${favoriteReturnTo ? '<p class="pad">Войдите в аккаунт, чтобы сохранять матчи в избранное.</p>' : ""}
+  <div class="auth-provider">
+    <div id="google-button"><button class="google-unavailable" type="button" disabled>Продолжить с Google</button></div>
+    <div class="hint" role="status"></div>
+    <div class="auth-divider">или через email</div>
+  </div>${body}`)}</div>`;
+
+let googleLibrary;
+async function finishGoogleLogin({ credential }) {
+  const button = view.querySelector("#google-button");
+  if (!button) return;
+  const message = button.nextElementSibling;
+  try {
+    message.textContent = "Выполняется вход…";
+    const result = await api("/auth/google", { method: "POST", json: { credential } });
+    if (!button.isConnected) return;
+    await setSession(result.access_token, result.user);
+  } catch (err) { message.textContent = err.message; }
+}
+
+function loadGoogleLibrary(clientId) {
+  if (!googleLibrary) {
+    googleLibrary = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      script.onload = () => {
+        const identity = window.google.accounts.id;
+        identity.initialize({ client_id: clientId, ux_mode: "popup", callback: finishGoogleLogin });
+        resolve(identity);
+      };
+      script.onerror = () => {
+        script.remove();
+        googleLibrary = null;
+        reject(new Error("Не удалось загрузить вход через Google. Можно войти через email."));
+      };
+      document.head.append(script);
+    });
+  }
+  return googleLibrary;
+}
+
+async function renderGoogleLogin() {
+  const button = view.querySelector("#google-button");
+  const message = button.nextElementSibling;
+  try {
+    const { client_id } = await api("/auth/google/config");
+    if (!client_id) {
+      message.textContent = "Вход через Google пока не настроен.";
+      return;
+    }
+    const googleId = await loadGoogleLibrary(client_id);
+    if (!button.isConnected) return;
+    button.replaceChildren();
+    googleId.renderButton(button, { type: "standard", text: "continue_with", locale: "ru",
+      theme: "outline", size: "large", width: Math.min(400, button.clientWidth) });
+  } catch (err) { message.textContent = err.message; }
+}
 
 async function pageLogin() {
   if (currentUser) { location.hash = "#/account"; return; }
@@ -637,10 +1309,10 @@ async function pageLogin() {
       <button class="btn primary" type="submit">Войти</button>
       <div class="muted">Нет аккаунта? <a class="link" href="#/register">Зарегистрироваться</a></div>
     </form>`);
+  renderGoogleLogin();
   onSubmit(view.querySelector("#login-form"), async (data) => {
     const res = await api("/auth/login", { method: "POST", form: data });
-    setSession(res.access_token, res.user);
-    location.hash = "#/account";
+    await setSession(res.access_token, res.user);
   });
 }
 
@@ -658,12 +1330,12 @@ async function pageRegister() {
       <button class="btn primary" type="submit">Создать аккаунт</button>
       <div class="muted">Уже есть аккаунт? <a class="link" href="#/login">Войти</a></div>
     </form>`);
+  renderGoogleLogin();
   onSubmit(view.querySelector("#register-form"), async ({ password2, ...data }) => {
     if (data.password !== password2) throw new Error("Пароли не совпадают");
     await api("/auth/register", { method: "POST", json: compact(data) });
     const res = await api("/auth/login", { method: "POST", form: { username: data.username, password: data.password } });
-    setSession(res.access_token, res.user);
-    location.hash = "#/account";
+    await setSession(res.access_token, res.user);
   });
 }
 
@@ -681,7 +1353,7 @@ async function pageAccount() {
     ? "Полный доступ: факультеты, турниры, расписание, live-события, создание и удаление команд, назначение менеджеров, аккаунты пользователей."
     : "Вы можете управлять только командами, которые вам назначил администратор: состав, данные команды, заявка на турнир.";
   const teams = me.teams.length
-    ? me.teams.map((t) => `<a class="list-row" href="#/team/${t.id}">${badge(t.name)}<div class="grow">${esc(t.name)}</div><span class="muted">управлять →</span></a>`).join("")
+    ? me.teams.map((t) => `<a class="list-row" href="#/team/${t.id}">${teamBadge(t.name)}<div class="grow">${esc(t.name)}</div><span class="muted">управлять →</span></a>`).join("")
     : empty(admin ? "Вы не менеджер ни одной команды (как администратор вы управляете всеми)" : "Вам пока не назначена ни одна команда");
   const newTeam = admin
     ? card("Новая команда", html`<form class="form" id="team-form">
@@ -730,6 +1402,7 @@ async function pageAccount() {
     for (const key of ["faculty_id", "owner_id"]) if (body[key]) body[key] = Number(body[key]);
     const team = await api("/teams", { method: "POST", json: body });
     delete cache["/teams"];
+    toast(`Команда «${team.name}» создана`);
     location.hash = `#/team/${team.id}`;
   });
   wireUserActions();
@@ -763,7 +1436,11 @@ function wireUserActions() {
   view.querySelectorAll("[data-user]").forEach((b) => b.onclick = async () => {
     const body = b.dataset.setRole ? { role: b.dataset.setRole } : { is_active: b.dataset.setActive === "true" };
     b.disabled = true;
-    try { await api(`/users/${b.dataset.user}`, { method: "PATCH", json: body }); await pageAccount(); }
+    try {
+      await api(`/users/${b.dataset.user}`, { method: "PATCH", json: body });
+      toast("Изменения сохранены");
+      await pageAccount();
+    }
     catch (err) { showAlert(view.querySelector("#users-alert"), err.message); b.disabled = false; }
   });
 }
@@ -785,17 +1462,18 @@ function facultiesCard(faculties) {
 function wireFaculties() {
   const form = view.querySelector("#faculty-form");
   const reload = () => { delete cache["/faculties"]; return pageAccount(); };
-  onSubmit(form, async (data) => { await api("/faculties", { method: "POST", json: data }); await reload(); });
+  onSubmit(form, async (data) => { await api("/faculties", { method: "POST", json: data }); toast("Факультет добавлен"); await reload(); });
   view.querySelectorAll("[data-del-faculty]").forEach((b) => b.onclick = async () => {
-    if (!confirm("Удалить факультет?")) return;
+    if (!(await confirmDialog("Удалить факультет?"))) return;
     b.disabled = true;
-    try { await api(`/faculties/${b.dataset.delFaculty}`, { method: "DELETE" }); await reload(); }
+    try { await api(`/faculties/${b.dataset.delFaculty}`, { method: "DELETE" }); toast("Факультет удалён"); await reload(); }
     catch (err) { showAlert(form.querySelector(".alert"), err.message); b.disabled = false; }
   });
 }
 
 function logout() {
   clearSession();
+  toast("Вы вышли из аккаунта");
   location.hash = "#/";
 }
 
@@ -867,19 +1545,23 @@ function wireTeamManage(team) {
     const body = compact(data);
     if (body.jersey_number) body.jersey_number = Number(body.jersey_number);
     await api(`/teams/${team.id}/players`, { method: "POST", json: body });
+    toast("Игрок добавлен в состав");
     await pageTeam(team.id);
   });
   onSubmit(view.querySelector("#team-edit-form"), async (data) => {
     await api(`/teams/${team.id}`, { method: "PATCH", json: compact(data) });
     delete cache["/teams"];
+    toast("Данные команды сохранены");
     await pageTeam(team.id);
   });
   view.querySelectorAll("[data-entry]").forEach((b) => b.onclick = async () => {
     const tid = b.dataset.entry;
+    const entered = b.dataset.entered === "true";
     b.disabled = true;
     try {
-      if (b.dataset.entered === "true") await api(`/tournaments/${tid}/teams/${team.id}`, { method: "DELETE" });
+      if (entered) await api(`/tournaments/${tid}/teams/${team.id}`, { method: "DELETE" });
       else await api(`/tournaments/${tid}/teams`, { method: "POST", json: { team_id: team.id } });
+      toast(entered ? "Заявка отозвана" : "Заявка подана");
       await pageTeam(team.id);
     } catch (err) { showAlert(view.querySelector("#entry-alert"), err.message); b.disabled = false; }
   });
@@ -888,21 +1570,22 @@ function wireTeamManage(team) {
     onSubmit(ownerForm, async ({ owner_id }) => {
       await api(`/teams/${team.id}`, { method: "PATCH", json: { owner_id: owner_id ? Number(owner_id) : null } });
       await pageTeam(team.id);
-      showAlert(view.querySelector("#owner-form .alert"), "Менеджер сохранён", true);
+      toast("Менеджер сохранён");
     });
     view.querySelector("#delete-team").onclick = async () => {
-      if (!confirm(`Удалить команду «${team.name}»?`)) return;
+      if (!(await confirmDialog(`Удалить команду «${team.name}»?`))) return;
       try {
         await api(`/teams/${team.id}`, { method: "DELETE" });
         delete cache["/teams"];
+        toast("Команда удалена");
         location.hash = "#/account";
       } catch (err) { showAlert(ownerForm.querySelector(".alert"), err.message); }
     };
   }
   view.querySelectorAll("[data-remove-player]").forEach((b) => b.onclick = async () => {
-    if (!confirm("Удалить игрока из состава?")) return;
+    if (!(await confirmDialog("Удалить игрока из состава?"))) return;
     b.disabled = true;
-    try { await api(`/players/${b.dataset.removePlayer}`, { method: "DELETE" }); await pageTeam(team.id); }
+    try { await api(`/players/${b.dataset.removePlayer}`, { method: "DELETE" }); toast("Игрок удалён"); await pageTeam(team.id); }
     catch (err) { showAlert(form.querySelector(".alert"), err.message); b.disabled = false; }
   });
 }
@@ -912,7 +1595,8 @@ function renderAccountNav() {
   const box = document.getElementById("account-nav");
   if (!box) return;
   if (!currentUser) {
-    box.innerHTML = `<a class="btn" href="#/login">Войти</a><a class="btn primary" href="#/register">Регистрация</a>`;
+    box.innerHTML = `<a class="header-button login-link" href="#/login">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M3 21v-2c0-4 4-6 9-6s9 2 9 6v2Z"/></svg>Войти</a>`;
     return;
   }
   box.innerHTML = html`<a class="user-chip" href="#/account" title="Мой аккаунт">${badge(currentUser.username)}
@@ -923,7 +1607,10 @@ function renderAccountNav() {
 
 async function initSession() {
   if (authToken) {
-    try { currentUser = await api("/auth/me"); }
+    try {
+      currentUser = await api("/auth/me");
+      if (location.hash !== "#/favorites") await loadFavorites();
+    }
     catch (err) { if (err.status === 401 || err.status === 403) clearSession(); }
   }
   renderAccountNav();
@@ -946,24 +1633,68 @@ function markSidebar(tid) {
 
 const search = document.getElementById("search");
 const results = document.getElementById("search-results");
+const themeSwitch = document.getElementById("dark-mode");
+themeSwitch.checked = document.documentElement.dataset.theme === "dark";  // light is the default theme
+themeSwitch.addEventListener("change", () => {
+  const theme = themeSwitch.checked ? "dark" : "light";
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("sdu_score_theme", theme); } catch (_) { /* Keep this tab's choice. */ }
+});
+
+const headerPanels = document.querySelectorAll(".header-actions details");
+const searchPanel = search.closest("details");
+searchPanel.addEventListener("toggle", () => {
+  if (searchPanel.open) search.focus();
+});
+document.addEventListener("click", (event) => {
+  for (const panel of headerPanels) {
+    if (!panel.contains(event.target) || event.target.closest("a")) panel.open = false;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  for (const panel of headerPanels) {
+    if (panel.open) {
+      panel.open = false;
+      panel.querySelector("summary").focus();
+    }
+  }
+});
+// Global search: teams and players come from the API (?search=), tournaments are filtered here (only ~10 of them),
+// and for the first team found we show its latest matches (the API has no text search for matches).
 let searchTimer;
+let searchRequest = 0;
 search.addEventListener("input", () => {
   clearTimeout(searchTimer);
   const q = search.value.trim();
   if (q.length < 2) { results.hidden = true; return; }
+  results.innerHTML = '<div class="state thinking"><span class="spinner" aria-hidden="true"></span>Поиск…</div>';
+  results.hidden = false;
   searchTimer = setTimeout(async () => {
-    const [teams, players] = await Promise.all([
-      api(`/teams?search=${encodeURIComponent(q)}`), api(`/players?search=${encodeURIComponent(q)}`),
-    ]);
-    const teamNames = Object.fromEntries((await cached("/teams")).map((t) => [t.id, t.name]));
-    results.innerHTML =
-      (teams.length ? `<div class="group">Команды</div>` + teams.slice(0, 6).map((t) => `<a href="#/team/${t.id}">${badge(t.name)}${esc(t.name)}</a>`).join("") : "") +
-      (players.length ? `<div class="group">Игроки</div>` + players.slice(0, 10).map((p) => `<a href="#/player/${p.id}">${badge(p.full_name)}<span>${esc(p.full_name)} <span class="muted">· ${esc(teamNames[p.team_id] || "")}</span></span></a>`).join("") : "") ||
-      `<div class="group">Ничего не найдено</div>`;
-    results.hidden = false;
+    const mine = ++searchRequest;  // ignore answers to older, slower requests
+    try {
+      const [teams, players, tournaments, allTeams] = await Promise.all([
+        api(`/teams?search=${encodeURIComponent(q)}`), api(`/players?search=${encodeURIComponent(q)}`),
+        cached("/tournaments"), cached("/teams"),
+      ]);
+      const needle = q.toLowerCase();
+      const foundTournaments = tournaments.filter((t) => `${t.name} ${t.season}`.toLowerCase().includes(needle));
+      const teamMatches = teams.length ? await api(`/matches?team_id=${teams[0].id}&newest_first=true&limit=3`) : [];
+      if (mine !== searchRequest) return;
+      const teamNames = Object.fromEntries(allTeams.map((t) => [t.id, t.name]));
+      const group = (title, items) => (items.length ? `<div class="group">${title}</div>${items.join("")}` : "");
+      results.innerHTML = [
+        group("Команды", teams.slice(0, 6).map((t) => `<a href="#/team/${t.id}">${teamBadge(t.name)}${esc(t.name)}</a>`)),
+        group("Игроки", players.slice(0, 8).map((p) => `<a href="#/player/${p.id}">${badge(p.full_name)}<span>${esc(p.full_name)} <span class="muted">· ${esc(teamNames[p.team_id] || "")}</span></span></a>`)),
+        group("Турниры", foundTournaments.slice(0, 5).map((t) => `<a href="#/tournament/${t.id}">🏆<span>${esc(t.name)} <span class="muted">· ${esc(t.season)}</span></span></a>`)),
+        group(teams.length ? `Матчи · ${esc(teams[0].name)}` : "Матчи", teamMatches.map((m) => `<a href="#/match/${m.id}"><span class="muted">${fmtShort(m.kickoff)}</span>
+          <span>${esc(m.home_team_name)} ${m.status === "scheduled" ? "–" : `${m.home_score}:${m.away_score}`} ${esc(m.away_team_name)}</span></a>`)),
+      ].join("") || `<div class="state">Ничего не найдено по запросу «${esc(q)}»</div>`;
+    } catch (err) {
+      if (mine === searchRequest) results.innerHTML = `<div class="state">${esc(err.message)}</div>`;
+    }
   }, 250);
 });
-document.addEventListener("click", (e) => { if (!e.target.closest(".search")) results.hidden = true; });
 results.addEventListener("click", () => { results.hidden = true; search.value = ""; });
 
 const routes = [
@@ -973,15 +1704,43 @@ const routes = [
   [/^#\/match\/(\d+)$/, pageMatch],
   [/^#\/team\/(\d+)$/, pageTeam],
   [/^#\/teams$/, pageTeams],
+  [/^#\/favorites$/, pageFavorites],
   [/^#\/player\/(\d+)$/, pagePlayer],
+  [/^#\/players$/, pagePlayers],
+  [/^#\/matches$/, pageMatches],
   [/^#\/login$/, pageLogin],
   [/^#\/register$/, pageRegister],
   [/^#\/account$/, pageAccount],
 ];
+/** The menu item to highlight. Tournament pages belong to "Турниры"; player pages to "Игроки" when the menu
+ *  has that item (mobile menu), otherwise to "Команды" (top bar). */
+function navTarget(hash, hrefs) {
+  const path = hash.split("?")[0];
+  if (/^#?\/?$/.test(path)) return "#/";
+  if (/^#\/tournaments?\b/.test(path)) return "#/tournaments";
+  if (/^#\/players?\b/.test(path)) return hrefs.includes("#/players") ? "#/players" : "#/teams";
+  if (/^#\/teams?\b/.test(path)) return "#/teams";
+  if (/^#\/matches\b/.test(path)) return "#/matches";
+  if (/^#\/favorites\b/.test(path)) return "#/favorites";
+  return null;
+}
+function markNav(hash) {
+  for (const nav of document.querySelectorAll(".topnav, .menu-links")) {
+    const links = [...nav.querySelectorAll("a")];
+    const target = navTarget(hash, links.map((a) => a.getAttribute("href")));
+    for (const a of links) {
+      const active = a.getAttribute("href") === target;
+      a.classList.toggle("active", active);
+      if (active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    }
+  }
+}
 async function router() {
+  for (const panel of headerPanels) panel.open = false;
   clearTimeout(liveTimer);
   const hash = location.hash || "#/";
-  document.querySelectorAll(".topnav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === hash));
+  if (hash !== "#/login" && hash !== "#/register") favoriteReturnTo = null;
+  markNav(hash);
   for (const [re, page] of routes) {
     const m = re.exec(hash.split("?")[0]);
     if (m) {

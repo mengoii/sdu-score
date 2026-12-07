@@ -30,7 +30,6 @@ def _dummy_hash() -> str:
 
 
 def burn_password_check(password: str) -> None:
-    """Spend the same time as a real check, so a login for an unknown user isn't noticeably faster."""
     _hasher.verify(password, _dummy_hash())
 
 

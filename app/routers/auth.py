@@ -3,11 +3,22 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, status
 
 from app.deps import CurrentUser, get_store
-from app.schemas.user import LoginForm, RegisterRequest, TokenResponse, UserProfile, UserRead
+from app.config import settings
+from app.schemas.user import GoogleLogin, LoginForm, RegisterRequest, TokenResponse, UserProfile, UserRead
 from app.services import auth as service
 from app.services import users as user_service
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+@router.get("/google/config", summary="Public Google sign-in configuration")
+def google_config() -> dict[str, str]:
+    return {"client_id": settings.google_client_id}
+
+
+@router.post("/google", response_model=TokenResponse, summary="Sign in with Google")
+def google_login(data: GoogleLogin, store=Depends(get_store)):
+    return service.google_login(store, data.credential)
 
 
 @router.post(

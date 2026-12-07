@@ -40,6 +40,41 @@ def signup_and_login(client, **over) -> tuple[dict, dict]:
 
 # ---------- registration ----------
 
+def test_google_login_uses_verified_identity_and_local_permissions(client, monkeypatch):
+    from app.services import auth as auth_service
+
+    monkeypatch.setattr(settings, "google_client_id", "sdu-test-client")
+    claims = {"sub": "google-student", "email": "student@example.org", "email_verified": True}
+
+    def verify(credential, request, audience):
+        assert audience == "sdu-test-client"
+        if credential != "test-credential":
+            raise ValueError("Invalid credential")
+        return claims
+
+    monkeypatch.setattr(auth_service.id_token, "verify_oauth2_token", verify)
+    endpoint = "/auth/google"
+    payload = {"credential": "test-credential"}
+    assert client.get(endpoint + "/config").json() == {"client_id": "sdu-test-client"}
+    assert client.post(endpoint, json={"credential": "invalid"}).status_code == 401
+    claims["email_verified"] = False
+    assert client.post(endpoint, json=payload).status_code == 401
+    claims["email_verified"] = True
+    first = client.post(endpoint, json=payload)
+    assert first.status_code == 200
+    user = first.json()["user"]
+    assert user["role"] == "user"
+    assert client.get("/auth/me", headers=auth(first.json()["access_token"])).json()["id"] == user["id"]
+    claims["email"] = "renamed@example.org"
+    assert client.post(endpoint, json=payload).json()["user"]["id"] == user["id"]
+    client.patch(f"/users/{user['id']}", headers=ADMIN, json={"is_active": False})
+    assert client.post(endpoint, json=payload).status_code == 403
+    claims["sub"] = "different-subject"
+    claims["email"] = register(client).json()["email"]
+    assert client.post(endpoint, json=payload).status_code == 409
+    monkeypatch.setattr(settings, "google_client_id", "")
+    assert client.post(endpoint, json=payload).status_code == 503
+
 def test_register_creates_regular_user_with_hashed_password(client, session_factory):
     r = register(client)
     assert r.status_code == 201

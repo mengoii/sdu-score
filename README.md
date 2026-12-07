@@ -41,7 +41,7 @@ Website: http://127.0.0.1:8000/ · API docs: http://127.0.0.1:8000/docs
 No Docker on macOS? `scripts/dev_db.sh` starts a local PostgreSQL 16 on the same port with the same
 user and databases (`scripts/dev_db.sh stop` to stop it). Or point `DATABASE_URL` in `.env` at any PostgreSQL you have.
 
-Open http://127.0.0.1:8000/docs. Read endpoints are public. For write endpoints register
+Open http://127.0.0.1:8000/docs. Match data is public. Reading and changing favorites requires a signed-in account. For write endpoints register
 (`POST /auth/register`), then click **Authorize** and log in with your username (or email) and password.
 
 Instead of the real history you can load small demo data with `python -m app.seed` (only into an empty database):
@@ -51,6 +51,26 @@ Instead of the real history you can load small demo data with `python -m app.see
 
 Run the automated checks with `pytest`. They use `TEST_DATABASE_URL` (a separate database that
 docker compose creates for you) and are skipped if it isn't set.
+
+## SDU football assistant (Gemini)
+
+Ask about any SDU player from the homepage or a match page. Player profiles include
+recorded goals, assists and cards by calendar year across tournaments. On match pages
+you can also ask about the open fixture or its tournament goalscorers. The FastAPI
+endpoint `POST /assistant/ask` takes `question` and an optional `match_id`. Gemini selects the database lookup and the
+server returns a plain-text answer with links to the relevant SDU Score records.
+
+Create a [Gemini API key in Google AI Studio](https://aistudio.google.com/apikey).
+Set `GEMINI_API_KEY` in your local `.env` and restart FastAPI. On Render, set the
+same variable in the service environment when deploying this version. Set
+`GEMINI_MODEL` to override the default `gemini-3.1-flash-lite`. The backend
+sends the question and selected public football records to Google.
+
+## Google sign-in
+
+To enable the Google button on the login and registration pages, create a **Web application** OAuth client for SDU Score. Add `http://localhost`, `http://localhost:8000`, and your production URL (currently `https://sdu-score.onrender.com`) to its authorized JavaScript origins. Use `http://localhost:8000` for local Google sign-in. [Google setup guide](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
+
+Set `GOOGLE_CLIENT_ID` to the public web client ID in the local `.env` and in the Render web service environment. Install the updated requirements, run `python -m alembic upgrade head`, and restart the service. The browser uses Google's popup and the backend verifies the returned ID token before issuing an SDU Score session. Accounts that already use a password continue to sign in with that password.
 
 ## Authentication and authorization (Assignment 7)
 

@@ -48,6 +48,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(30), unique=True)
     full_name: Mapped[str | None] = mapped_column(String(100))
     hashed_password: Mapped[str] = mapped_column(String(255))
+    google_subject: Mapped[str | None] = mapped_column(String(255), unique=True)
     role: Mapped[UserRole] = mapped_column(
         pg_enum(UserRole, "user_role"), default=UserRole.USER, server_default=UserRole.USER.value
     )
@@ -215,3 +216,11 @@ class MatchEvent(Base):
     @property
     def assist_player_name(self) -> str | None:
         return self.assist_player.full_name if self.assist_player else None
+
+
+class FavoriteMatch(Base):
+    __tablename__ = "favorite_matches"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id", ondelete="CASCADE"), primary_key=True)
+    saved_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

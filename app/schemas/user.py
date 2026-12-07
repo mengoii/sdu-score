@@ -43,6 +43,10 @@ class LoginForm(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class GoogleLogin(BaseModel):
+    credential: str = Field(min_length=1, max_length=8192)
+
+
 class UserRead(ORMModel):
     id: int
     email: str

@@ -283,3 +283,26 @@ def test_standings_and_stats(client):
 
     detail = client.get("/tournaments/1").json()
     assert detail["team_count"] == 4 and detail["finished_match_count"] == 4
+
+
+def test_scorers_filter_uses_competition_season(client, session_factory):
+    from datetime import date
+
+    from app.db.models import Match, Tournament
+
+    with session_factory() as db:
+        other = Tournament(name="Winter Cup", season="2026", start_date=date(2026, 11, 1), end_date=date(2026, 12, 31))
+        db.add(other)
+        db.flush()
+        db.get(Match, 1).tournament_id = other.id
+        db.commit()
+    def totals(season=None):
+        params = {"season": season} if season else {}
+        response = client.get("/stats/top-scorers", params=params)
+        assert response.status_code == 200
+        return sum(player["goals"] for player in response.json())
+
+    assert totals("2026") == 3
+    assert totals("2026/2027") > 0
+    assert totals() == totals("2026") + totals("2026/2027")
+    assert totals("2024") == 0

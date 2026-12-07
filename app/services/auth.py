@@ -1,6 +1,14 @@
 """Registration, login and resolving the user behind a JWT."""
 
+import re
+import secrets
+
 import jwt
+from fastapi import HTTPException
+from google.auth import exceptions as google_errors
+from google.auth.transport.requests import Request
+from google.oauth2 import id_token
+from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.enums import UserRole
@@ -47,19 +55,61 @@ def authenticate(store, login: str, password: str):
         raise UnauthorizedError(BAD_CREDENTIALS)
     if not verify_password(password, user.hashed_password):
         raise UnauthorizedError(BAD_CREDENTIALS)
-    if not user.is_active:
-        raise ForbiddenError("This account has been deactivated by an administrator")
     return user
 
 
 def login(store, login: str, password: str) -> dict:
-    user = authenticate(store, login, password)
+    return _session(authenticate(store, login, password))
+
+
+def _session(user) -> dict:
+    if not user.is_active:
+        raise ForbiddenError("This account has been deactivated by an administrator")
     return {
         "access_token": create_access_token(user.id, user.role),
         "token_type": "bearer",
         "expires_in": settings.access_token_expire_minutes * 60,
         "user": user,
     }
+
+
+def google_login(store, credential: str) -> dict:
+    if not settings.google_client_id:
+        raise HTTPException(503, "Google sign-in is not configured.")
+    try:
+        claims = id_token.verify_oauth2_token(credential, Request(), audience=settings.google_client_id)
+    except google_errors.TransportError:
+        raise HTTPException(503, "Google sign-in is temporarily unavailable.") from None
+    except (ValueError, google_errors.GoogleAuthError):
+        raise UnauthorizedError("Invalid or expired Google credential") from None
+
+    subject = claims.get("sub")
+    email = claims.get("email")
+    if not isinstance(subject, str) or not 0 < len(subject) <= 255:
+        raise UnauthorizedError("Google account identifier is missing or invalid")
+    if claims.get("email_verified") is not True or not isinstance(email, str) or not 0 < len(email) <= 254:
+        raise UnauthorizedError("A verified Google account email is required")
+    existing = store.users.where(google_subject=subject)
+    if existing:
+        return _session(existing[0])
+    email = email.lower()
+    if store.users.where(email=email):
+        raise ConflictError("Этот email уже зарегистрирован. Войдите с паролем.")
+    prefix = re.sub(r"[^a-z0-9_.]", "", email.split("@")[0])[:17] or "user"
+    try:
+        user = store.users.add(
+            email=email, google_subject=subject, username=f"{prefix}_{secrets.token_hex(6)}",
+            full_name=(claims.get("name") or "")[:100] or None,
+            hashed_password=hash_password(secrets.token_urlsafe(48)), role=UserRole.USER, is_active=True,
+        )
+        store.commit()
+    except IntegrityError:
+        store.rollback()
+        concurrent = store.users.where(google_subject=subject)
+        if not concurrent:
+            raise ConflictError("Не удалось создать аккаунт. Проверьте email и попробуйте снова.") from None
+        user = concurrent[0]
+    return _session(user)
 
 
 def user_from_token(store, token: str):
