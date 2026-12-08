@@ -187,7 +187,7 @@ def test_scheduling_rules(client):
     assert r.status_code == 201
     mid = r.json()["id"]
     r = client.patch(f"/matches/{mid}", json={"kickoff": "2026-12-02T12:00:00+05:00"}, headers=ADMIN)
-    assert r.status_code == 200 and r.json()["kickoff"] == "2026-12-02T07:00:00"
+    assert r.status_code == 200 and r.json()["kickoff"] == "2026-12-02T12:00:00"
     assert client.post(f"/matches/{mid}/cancel", headers=ADMIN).json()["status"] == "cancelled"
     assert client.patch(f"/matches/{mid}", json={"venue": "X Field"}, headers=ADMIN).status_code == 409
     assert client.delete(f"/matches/{mid}", headers=ADMIN).status_code == 204

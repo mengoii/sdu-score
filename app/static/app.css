@@ -125,6 +125,7 @@ a:hover { color: var(--link-hover); }
 .search-results .state { padding: 10px; color: var(--muted); }
 .account-nav { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .user-chip { display: inline-flex; align-items: center; gap: 8px; color: #fff; font-weight: 600; }
+.user-chip .name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-chip:hover { color: var(--gold); }
 .topbar .btn.ghost { color: #fff; border-color: rgb(255 255 255 / 22%); }
 .topbar .btn.ghost:hover { background: rgb(255 255 255 / 10%); }
@@ -355,6 +356,8 @@ th.sortable button[aria-pressed="true"] { color: var(--text); }
 
 /* ------------------------------------------------------------------ stats, lists, team and player cards */
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 1px; background: var(--line); }
+.stat-grid.fit { display: flex; flex-wrap: wrap; }  /* a few numbers: every row is filled, no empty cells */
+.stat-grid.fit .stat { flex: 1 1 100px; }
 .stat { background: var(--panel); padding: 16px 12px; text-align: center; }
 .stat b { display: block; font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .stat span { font-size: 12px; color: var(--muted); }
@@ -475,21 +478,40 @@ td.actions { display: flex; gap: 6px; flex-wrap: wrap; }
   * { transition: none !important; }
 }
 
+/* ------------------------------------------------------------------ directory, team cards, account shortcuts */
+.team-grid .team-numbers { font-size: 12px; margin-top: 2px; }
+.team-numbers .w { color: var(--win); }
+.team-numbers .l { color: var(--loss); }
+.player-stats th.sorted { color: var(--text); }
+.player-stats td.sorted { background: var(--tint); }
+.player-cell { min-width: 0; }
+.player-cell > div { display: grid; gap: 2px; min-width: 0; }
+.player-cell a { color: var(--text); }
+.player-cell .sub-line { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.player-cell .sub-line:hover { color: var(--link-hover); }
+.list-row.as-link { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line); font: inherit; color: inherit;
+  text-align: left; cursor: pointer; }
+.list-row.as-link:last-child { border-bottom: 0; }
+
 /* ------------------------------------------------------------------ responsive */
+/* The top bar has six links: on narrower screens "Главная" goes first (the logo links home), then all links move
+   into the ≡ menu, which lists every page. */
+@media (max-width: 1120px) {
+  .topnav a[href="#/"] { display: none; }
+  .user-chip .name, .user-chip .pill { display: none; }
+}
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
   .sidebar { position: static; max-height: none; }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }  /* minmax(0, …): wide tables scroll inside, the page doesn't */
   .topbar { gap: 12px; }
-  .topnav a { padding: 0 8px; }
+  .topnav { display: none; }
+  .menu-links { display: block; margin: -4px 0 4px; }
   .scoreboard .big { font-size: 38px; }
-  .user-chip .name, .user-chip .pill { display: none; }
 }
 @media (max-width: 720px) {
   .topbar { min-height: 56px; }
   .brand img { height: 34px; }
-  .topnav { display: none; }
-  .menu-links { display: block; margin: -4px 0 4px; }
   .account-nav .btn { padding: 6px 10px; min-height: 36px; }
   .layout { margin-top: 14px; padding: 0 12px; }
 }
@@ -505,6 +527,10 @@ td.actions { display: flex; gap: 6px; flex-wrap: wrap; }
   .ev { grid-template-columns: 1fr 46px 1fr; padding: 8px 10px; }
   .match-row { grid-template-columns: 54px minmax(0, 1fr) 40px; padding-right: 12px; }
   th, td { padding: 8px 6px; }
+  .tabs button, .tabs a { padding: 8px 10px; }  /* four tabs fit a phone; more scroll inside the bar */
+  .player-stats th, .player-stats td { padding: 8px 4px; }
+  .player-stats td.l { white-space: normal; }
+  .player-cell > .badge { display: none; }
   .tour-grid { grid-template-columns: 1fr; }
   .filters .input { max-width: none; }
   .card-head { padding: 12px 14px; }

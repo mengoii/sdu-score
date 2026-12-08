@@ -32,7 +32,6 @@ class PlayerRead(ORMModel):
     first_name: str
     last_name: str
     full_name: str
-    student_id: str | None
     jersey_number: int | None
     position: Position | None
 

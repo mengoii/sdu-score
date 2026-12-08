@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.deps import get_store, require_admin
 from app.enums import EventType, MatchStatus
-from app.schemas.common import to_naive_utc
+from app.schemas.common import to_local_naive
 from app.schemas.match import EventCreate, EventCreateResult, EventRead, MatchDetail, MatchRead, MatchUpdate
 from app.services import events as event_service
 from app.services import matches as service
@@ -28,8 +28,8 @@ def list_matches(
     offset: int = Query(0, ge=0),
     store=Depends(get_store),
 ):
-    date_from = to_naive_utc(date_from) if date_from else None
-    date_to = to_naive_utc(date_to) if date_to else None
+    date_from = to_local_naive(date_from) if date_from else None
+    date_to = to_local_naive(date_to) if date_to else None
     return service.list_matches(
         store, tournament_id, team_id, status, date_from, date_to, stage, group, newest_first, limit, offset
     )

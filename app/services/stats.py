@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import and_, distinct, false, func, or_, select, true, union_all
 
 from app.db.models import Match, MatchEvent, Player, Team, Tournament
 from app.enums import EventType, MatchStatus
@@ -62,9 +62,121 @@ def standings(
     return [{"position": i, **r} for i, r in enumerate(table, start=1)]
 
 
+# Every player statistic on the site (directory, player page, top scorers, comparison) comes from
+# player_table(), so the numbers always agree. Rules:
+# * only events of live and finished matches count;
+# * goals are "goal" events (own goals are counted separately), assists are goals with an assist;
+# * "matches" = matches with at least one recorded event or assist for the player. The match reports
+#   have no line-ups, so a player who played without scoring or being booked is not counted.
+COUNTED_STATUSES = (MatchStatus.LIVE, MatchStatus.FINISHED)
+PLAYER_SORTS = ("goals", "assists", "goal_contributions", "matches", "yellow_cards", "red_cards", "name")
+
+
+def _zero_if_null(column):
+    return func.coalesce(column, 0)
+
+
+def counted_matches(tournament_id: int | None = None, season: str | None = None):
+    """IDs of the matches whose events count in statistics."""
+    query = select(Match.id).where(Match.status.in_(COUNTED_STATUSES))
+    if tournament_id:
+        query = query.where(Match.tournament_id == tournament_id)
+    if season is not None:
+        query = query.join(Tournament).where(Tournament.season == season)
+    return query
+
+
+def player_table(store, *, tournament_id: int | None = None, season: str | None = None, team_id: int | None = None,
+                 player_ids: list[int] | None = None, search: str | None = None, scorers_only: bool = False,
+                 sort: str = "goals", limit: int | None = None, offset: int = 0) -> tuple[int, list[dict]]:
+    """Per-player statistics in one SQL query. Returns (number of matching players, rows of this page).
+
+    `team_id` counts only what players did for that team (events remember the player's team at the time)
+    and also lists the team's current players without events. Without a tournament, season or team filter
+    every player is listed, even with no events yet.
+    """
+    in_scope = [MatchEvent.match_id.in_(counted_matches(tournament_id, season))]
+    if team_id:
+        in_scope.append(MatchEvent.team_id == team_id)
+    own = select(MatchEvent.player_id.label("player_id"), MatchEvent.match_id, MatchEvent.type,
+                 false().label("is_assist")).where(*in_scope)
+    assisted = select(MatchEvent.assist_player_id, MatchEvent.match_id, MatchEvent.type, true()).where(
+        *in_scope, MatchEvent.type == EventType.GOAL, MatchEvent.assist_player_id.is_not(None))
+    events = union_all(own, assisted).subquery()
+
+    def count_of(event_type, assist=False):
+        return func.count().filter(and_(events.c.type == event_type, events.c.is_assist.is_(assist)))
+
+    totals = (
+        select(
+            events.c.player_id,
+            count_of(EventType.GOAL).label("goals"),
+            count_of(EventType.GOAL, assist=True).label("assists"),
+            count_of(EventType.OWN_GOAL).label("own_goals"),
+            count_of(EventType.YELLOW_CARD).label("yellow_cards"),
+            count_of(EventType.RED_CARD).label("red_cards"),
+            func.count(distinct(events.c.match_id)).label("matches"),
+        )
+        .group_by(events.c.player_id)
+        .subquery()
+    )
+
+    goals, assists = _zero_if_null(totals.c.goals), _zero_if_null(totals.c.assists)
+    columns = {
+        "goals": goals, "assists": assists, "goal_contributions": goals + assists,
+        "matches": _zero_if_null(totals.c.matches), "yellow_cards": _zero_if_null(totals.c.yellow_cards),
+        "red_cards": _zero_if_null(totals.c.red_cards), "own_goals": _zero_if_null(totals.c.own_goals),
+    }
+    name = func.concat(Player.first_name, " ", Player.last_name)
+    query = (
+        select(Player.id.label("player_id"), name.label("player_name"), Team.id.label("team_id"),
+               Team.name.label("team_name"), *(column.label(key) for key, column in columns.items()))
+        .outerjoin(totals, totals.c.player_id == Player.id)
+        .join(Team, Team.id == Player.team_id)
+    )
+    has_events = totals.c.player_id.is_not(None)
+    if tournament_id or season is not None:
+        query = query.where(has_events)
+    if team_id:
+        query = query.where(or_(has_events, Player.team_id == team_id))
+    if scorers_only:
+        query = query.where(goals > 0)
+    if player_ids is not None:
+        query = query.where(Player.id.in_(player_ids))
+    if search:
+        query = query.where(name.icontains(search, autoescape=True))
+
+    total = store.session.scalar(select(func.count()).select_from(query.subquery()))
+    if sort not in PLAYER_SORTS:
+        raise ValueError(f"Unknown sort '{sort}'")
+    order = [name, Player.id] if sort == "name" else [columns[sort].desc(), goals.desc(), assists.desc(), name, Player.id]
+    query = query.order_by(*order).offset(offset)
+    if limit is not None:
+        query = query.limit(limit)
+    rows = [dict(row._mapping) for row in store.session.execute(query)]
+    if team_id:  # show the team they played for, not where they play now
+        team = store.teams.get(team_id)
+        for row in rows:
+            row.update(team_id=team.id, team_name=team.name)
+    return total, rows
+
+
+def player_directory(store, *, tournament_id: int | None = None, season: str | None = None,
+                     team_id: int | None = None, search: str | None = None, sort: str = "goals",
+                     limit: int = 25, offset: int = 0) -> dict:
+    """GET /stats/players: one page of the players directory."""
+    if tournament_id:
+        get_tournament(store, tournament_id)
+    if team_id:
+        get_team(store, team_id)
+    total, rows = player_table(store, tournament_id=tournament_id, season=season, team_id=team_id,
+                               search=search, sort=sort, limit=limit, offset=offset)
+    return {"total": total, "limit": limit, "offset": offset, "items": rows}
+
+
 def top_scorers(store, tournament_id: int | None = None, limit: int = 10, team_id: int | None = None,
                 season: str | None = None) -> list[dict]:
-    """Goals (not own goals) in live and finished matches, with assists, grouped per player in SQL.
+    """Players with at least one goal, most goals first (then assists, then name).
 
     Without `tournament_id` it covers all tournaments (all-time); `team_id` limits it to one team.
     """
@@ -72,43 +184,52 @@ def top_scorers(store, tournament_id: int | None = None, limit: int = 10, team_i
         get_tournament(store, tournament_id)
     if team_id:
         get_team(store, team_id)
-    counted_matches = select(Match.id).where(Match.status.in_([MatchStatus.LIVE, MatchStatus.FINISHED]))
-    if tournament_id:
-        counted_matches = counted_matches.where(Match.tournament_id == tournament_id)
-    if season is not None:
-        counted_matches = counted_matches.join(Tournament).where(Tournament.season == season)
-    # Events remember the team the player played for in that match, so transfers are counted correctly.
-    goal_filter = [MatchEvent.type == EventType.GOAL, MatchEvent.match_id.in_(counted_matches)]
-    if team_id:
-        goal_filter.append(MatchEvent.team_id == team_id)
-    goals = (
-        select(MatchEvent.player_id, func.count().label("goals"))
-        .where(*goal_filter)
-        .group_by(MatchEvent.player_id)
-        .subquery()
-    )
-    assists = (
-        select(MatchEvent.assist_player_id.label("player_id"), func.count().label("assists"))
-        .where(*goal_filter, MatchEvent.assist_player_id.is_not(None))
-        .group_by(MatchEvent.assist_player_id)
-        .subquery()
-    )
-    player_name = func.concat(Player.first_name, " ", Player.last_name)
-    assist_count = func.coalesce(assists.c.assists, 0)
-    query = (
-        select(Player.id, player_name, Team.id, Team.name, goals.c.goals, assist_count)
-        .join(goals, goals.c.player_id == Player.id)
-        .outerjoin(assists, assists.c.player_id == Player.id)
-        .join(Team, Team.id == Player.team_id)
-        .order_by(goals.c.goals.desc(), assist_count.desc(), player_name)
-        .limit(limit)
-    )
+    _, rows = player_table(store, tournament_id=tournament_id, season=season, team_id=team_id,
+                           scorers_only=True, limit=limit)
     keys = ("player_id", "player_name", "team_id", "team_name", "goals", "assists")
-    rows = [{"rank": i, **dict(zip(keys, row))} for i, row in enumerate(store.session.execute(query), start=1)]
-    if team_id:  # show the team they scored for, not where they play now
-        team = store.teams.get(team_id)
-        for row in rows:
-            row.update(team_id=team.id, team_name=team.name)
+    return [{"rank": i, **{key: row[key] for key in keys}} for i, row in enumerate(rows, start=1)]
+
+
+def team_table(store) -> list[dict]:
+    """GET /stats/teams: every team with its roster size and all-time results, in one SQL query.
+
+    Results use the official score of finished matches, the same rule as team_stats() and the league tables
+    (a draw decided on penalties is a draw).
+    """
+    finished = Match.status == MatchStatus.FINISHED
+    sides = union_all(
+        select(Match.home_team_id.label("team_id"), Match.home_score.label("scored"),
+               Match.away_score.label("conceded")).where(finished),
+        select(Match.away_team_id, Match.away_score, Match.home_score).where(finished),
+    ).subquery()
+    results = (
+        select(
+            sides.c.team_id,
+            func.count().label("played"),
+            func.count().filter(sides.c.scored > sides.c.conceded).label("wins"),
+            func.count().filter(sides.c.scored == sides.c.conceded).label("draws"),
+            func.count().filter(sides.c.scored < sides.c.conceded).label("losses"),
+            func.sum(sides.c.scored).label("goals_for"),
+            func.sum(sides.c.conceded).label("goals_against"),
+        )
+        .group_by(sides.c.team_id)
+        .subquery()
+    )
+    roster = select(Player.team_id, func.count().label("players")).group_by(Player.team_id).subquery()
+    number = _zero_if_null
+    query = (
+        select(Team.id.label("team_id"), Team.name.label("team_name"), Team.faculty_id,
+               number(roster.c.players).label("players"), number(results.c.played).label("played"),
+               number(results.c.wins).label("wins"), number(results.c.draws).label("draws"),
+               number(results.c.losses).label("losses"), number(results.c.goals_for).label("goals_for"),
+               number(results.c.goals_against).label("goals_against"))
+        .outerjoin(roster, roster.c.team_id == Team.id)
+        .outerjoin(results, results.c.team_id == Team.id)
+        .order_by(Team.name)
+    )
+    rows = [dict(row._mapping) for row in store.session.execute(query)]
+    for row in rows:
+        row["goal_difference"] = row["goals_for"] - row["goals_against"]
     return rows
 
 
@@ -141,26 +262,24 @@ def player_stats(store, player_id: int, tournament_id: int | None = None) -> dic
     player = get_player(store, player_id)
     if tournament_id:
         get_tournament(store, tournament_id)
-        allowed = {m.id for m in store.matches.where(tournament_id=tournament_id)}
-    else:
-        allowed = None
+    _, rows = player_table(store, tournament_id=tournament_id, player_ids=[player_id])
+    numbers = rows[0] if rows else {}
 
-    def keep(e) -> bool:
-        return allowed is None or e.match_id in allowed
-
-    own = [e for e in store.events.where(player_id=player_id) if keep(e)]
-    assists = [e for e in store.events.where(assist_player_id=player_id) if keep(e)]
-    team_ids = list(dict.fromkeys([player.team_id] + [e.team_id for e in sorted(own + assists, key=lambda e: -e.match_id)]))
+    # Teams the player played for (current team first, then the most recent), from their events in scope.
+    counted = set(store.session.scalars(counted_matches(tournament_id)))
+    events = [e for e in store.events.where(player_id=player_id) + store.events.where(assist_player_id=player_id)
+              if e.match_id in counted]
+    team_ids = list(dict.fromkeys([player.team_id] + [e.team_id for e in sorted(events, key=lambda e: -e.match_id)]))
     return {
         "teams": [{"id": t.id, "name": t.name} for t in (store.teams.get(i) for i in team_ids) if t],
         "player_id": player.id,
         "full_name": full_name(player),
         "team_id": player.team_id,
         "tournament_id": tournament_id,
-        "matches_with_events": len({e.match_id for e in own + assists}),
-        "goals": sum(e.type == EventType.GOAL for e in own),
-        "assists": len(assists),
-        "own_goals": sum(e.type == EventType.OWN_GOAL for e in own),
-        "yellow_cards": sum(e.type == EventType.YELLOW_CARD for e in own),
-        "red_cards": sum(e.type == EventType.RED_CARD for e in own),
+        "matches_with_events": numbers.get("matches", 0),
+        "goals": numbers.get("goals", 0),
+        "assists": numbers.get("assists", 0),
+        "own_goals": numbers.get("own_goals", 0),
+        "yellow_cards": numbers.get("yellow_cards", 0),
+        "red_cards": numbers.get("red_cards", 0),
     }

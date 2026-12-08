@@ -4,7 +4,7 @@ from typing import Annotated, Self
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from app.enums import EventType, MatchStatus
-from app.schemas.common import ORMModel, to_naive_utc
+from app.schemas.common import ORMModel, to_local_naive
 
 Venue = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
 Stage = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
@@ -20,7 +20,7 @@ class MatchCreate(BaseModel):
     group_name: GroupName | None = Field(default=None, examples=["A"])
     leg: int | None = Field(default=None, ge=1, le=2, description="1 or 2 for two-legged ties")
 
-    _normalize_kickoff = field_validator("kickoff")(to_naive_utc)
+    _normalize_kickoff = field_validator("kickoff")(to_local_naive)
 
     @model_validator(mode="after")
     def check_teams(self) -> Self:
@@ -38,7 +38,7 @@ class MatchUpdate(BaseModel):
     @field_validator("kickoff")
     @classmethod
     def normalize(cls, value: datetime | None) -> datetime | None:
-        return to_naive_utc(value) if value else value
+        return to_local_naive(value) if value else value
 
 
 class MatchRead(ORMModel):
@@ -48,7 +48,8 @@ class MatchRead(ORMModel):
     home_team_name: str
     away_team_id: int
     away_team_name: str
-    kickoff: datetime
+    kickoff: datetime = Field(description="Local time in Almaty (stored without a time zone)")
+    kickoff_time_known: bool = Field(description="False for imported matches: only the date is known, not the time")
     venue: str
     status: MatchStatus
     home_score: int

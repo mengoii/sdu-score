@@ -11,7 +11,7 @@
       if (localStorage.getItem("sdu_score_theme") === "dark") document.documentElement.dataset.theme = "dark";
     } catch (_) { /* Use the default theme when storage is unavailable. */ }
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=32">
+  <link rel="stylesheet" href="/static/app.css?v=33">
 </head>
 <body>
   <header class="topbar">
@@ -22,6 +22,8 @@
       <a href="#/">Главная</a>
       <a href="#/tournaments">Турниры</a>
       <a href="#/teams">Команды</a>
+      <a href="#/players">Игроки</a>
+      <a href="#/matches">Матчи</a>
       <a href="#/favorites">Избранное</a>
     </nav>
     <div class="header-actions">
@@ -71,6 +73,6 @@
   <footer class="footer">SDU Score · данные SDU Football Association · <a href="/docs">API (Swagger)</a> · <a href="/static/privacy.html">Конфиденциальность</a></footer>
 
   <script src="/static/result-card.js?v=2"></script>
-  <script src="/static/app.js?v=33"></script>
+  <script src="/static/app.js?v=34"></script>
 </body>
 </html>

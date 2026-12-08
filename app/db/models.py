@@ -202,6 +202,11 @@ class Match(Base):
     @property
     def away_team_name(self) -> str:
         return self.away_team.name
+
+    @property
+    def kickoff_time_known(self) -> bool:
+        """Imported matches only have the time the result was posted to Telegram, not the real kick-off time."""
+        return self.source_post_id is None
     events: Mapped[list["MatchEvent"]] = relationship(
         back_populates="match",
         cascade="all, delete-orphan",

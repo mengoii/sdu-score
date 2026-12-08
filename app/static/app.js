@@ -200,7 +200,10 @@ const STATUS_RU = { scheduled: "Запланирован", live: "LIVE", finishe
 const pad2 = (n) => String(n).padStart(2, "0");
 /** "15:30" for a kickoff with a time, "" for date-only history (stored at midnight). */
 const fmtTime = (iso) => { const d = new Date(iso); return d.getHours() || d.getMinutes() ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}` : ""; };
-/** Kickoffs are stored without a time zone; datetime-local inputs use the same "YYYY-MM-DDTHH:MM" form. */
+/** The kick-off time, or "" when it is unknown: imported matches only have the time the result was posted. */
+const kickoffTime = (m) => (m.kickoff_time_known ? fmtTime(m.kickoff) : "");
+/** Kickoffs are Almaty wall-clock times without a zone (the API says so); datetime-local inputs use the same
+ *  "YYYY-MM-DDTHH:MM" form, and new Date("…T15:00:00") keeps 15:00 in any browser, so no conversion is needed. */
 const toKickoff = (value) => (value && value.length === 16 ? `${value}:00` : value);
 const sideName = (t) => (t.name.includes("Cup") ? "SDU Cup" : t.name.includes("League") ? "SDU League" : t.name);
 function refreshTournaments() { delete cache["/tournaments"]; renderSidebar(); }
@@ -454,10 +457,13 @@ function tournamentCards(tournaments) {
       <span class="go">Открыть турнир →</span>
     </a>`).join("");
 }
-function fillTournamentCounts(root) {
+/** `known` keeps the answers for one page visit, so re-filtering the cards doesn't ask the API again. */
+function fillTournamentCounts(root, known = new Map()) {
   root.querySelectorAll("[data-counts]").forEach(async (box) => {
+    const id = box.dataset.counts;
     try {
-      const t = await api(`/tournaments/${box.dataset.counts}`);  // fresh: counts change when teams enter
+      if (!known.has(id)) known.set(id, api(`/tournaments/${id}`));  // fresh: counts change when teams enter
+      const t = await known.get(id);
       box.innerHTML = `<span>Команд: <b>${t.team_count}</b></span><span>Матчей: <b>${t.match_count}</b></span>`;
     } catch (_) { box.remove(); }
   });
@@ -479,10 +485,8 @@ function featuredCard(m, tournaments) {
   const competition = tournament ? `${sideName(tournament)} ${tournament.season}` : "";
   const context = [competition, m.stage || m.group_name || m.leg ? matchLabel(m) : ""].filter(Boolean).join(" · ");
   const scheduled = m.status === "scheduled";
-  const kickoff = new Date(m.kickoff + "Z"); // The matches API returns naive UTC datetimes.
-  const date = scheduled
-    ? kickoff.toLocaleString("ru-RU", { timeZone: "Asia/Almaty", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) + " (Алматы)"
-    : fmtDay(m.kickoff);
+  const time = scheduled ? kickoffTime(m) : "";
+  const date = fmtDay(m.kickoff) + (time ? `, ${time} (Алматы)` : "");
   const status = { live: "LIVE", scheduled: "Ближайший матч", finished: "Последний результат" }[m.status];
   const pens = m.home_penalties != null && m.away_penalties != null
     ? `<small>пен. ${m.home_penalties} : ${m.away_penalties}</small>` : "";
@@ -616,22 +620,50 @@ function short(t) {
 }
 
 const TOURNAMENT_FILTERS = [["", "Все"], ["upcoming", "Предстоящие"], ["ongoing", "Идут"], ["finished", "Завершённые"]];
+const STATUS_ORDER = { ongoing: 0, upcoming: 1, finished: 2 };  // running tournaments are shown first
 
 async function pageTournaments() {
   const tournaments = await cached("/tournaments");
-  const status = new URLSearchParams(location.hash.split("?")[1] || "").get("status") || "";
-  const shown = tournaments.filter((t) => !status || t.status === status);
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const status = params.get("status") || "";
+  const state = { q: params.get("q") || "", sort: params.get("sort") === "old" ? "old" : "new" };
+  // Search and sort change the list in place; the address keeps them (without a page reload) for the back button.
+  const address = (changes = {}) => {
+    const next = new URLSearchParams();
+    for (const [key, value] of Object.entries({ status, q: state.q.trim(), sort: state.sort === "old" ? "old" : "", ...changes }))
+      if (value) next.set(key, value);
+    return "#/tournaments" + (next.toString() ? `?${next}` : "");
+  };
   const chips = `<div class="chips" role="group" aria-label="Фильтр по статусу">${TOURNAMENT_FILTERS.map(([value, label]) => {
     const count = value ? tournaments.filter((t) => t.status === value).length : tournaments.length;
     return `<button type="button" data-status="${value}" class="${value === status ? "active" : ""}" aria-pressed="${value === status}">${label} · ${count}</button>`;
   }).join("")}</div>`;
-  const list = card("Турниры", chips + (shown.length ? `<div class="tour-grid">${tournamentCards(shown)}</div>`
-    : empty(status ? "Турниров с таким статусом нет" : "Турниров пока нет")), `${shown.length} из ${tournaments.length}`);
+  const list = card("Турниры", html`<div class="filters">${chips}
+      <input id="tour-search" class="input" type="search" placeholder="Поиск турнира или сезона…" aria-label="Поиск турнира"
+        value="${esc(state.q)}" aria-controls="tour-results">
+      <select id="tour-sort" class="select" aria-label="Сортировка по дате">
+        <option value="new">Сначала новые</option><option value="old" ${state.sort === "old" ? "selected" : ""}>Сначала старые</option></select>
+    </div><div id="tour-results"></div>`, '<span id="tour-count" aria-live="polite"></span>');
+  const counts = new Map();
+  const show = () => {
+    const needle = state.q.trim().toLowerCase();
+    const byDate = (x, y) => (state.sort === "old" ? x.start_date.localeCompare(y.start_date) : y.start_date.localeCompare(x.start_date));
+    const shown = tournaments
+      .filter((t) => (!status || t.status === status) && (!needle || `${t.name} ${t.season}`.toLowerCase().includes(needle)))
+      .sort((x, y) => (STATUS_ORDER[x.status] ?? 3) - (STATUS_ORDER[y.status] ?? 3) || byDate(x, y));
+    const box = view.querySelector("#tour-results");
+    view.querySelector("#tour-count").textContent = `${shown.length} из ${tournaments.length}`;
+    box.innerHTML = shown.length ? `<div class="tour-grid">${tournamentCards(shown)}</div>`
+      : empty(needle ? "Турниры не найдены" : status ? "Турниров с таким статусом нет" : "Турниров пока нет");
+    fillTournamentCounts(box, counts);
+  };
   const wire = () => {
-    view.querySelectorAll("[data-status]").forEach((b) => b.onclick = () => {
-      location.hash = "#/tournaments" + (b.dataset.status ? `?status=${b.dataset.status}` : "");
-    });
-    fillTournamentCounts(view);
+    view.querySelectorAll("[data-status]").forEach((b) => b.onclick = () => { location.hash = address({ status: b.dataset.status }); });
+    const search = view.querySelector("#tour-search");
+    const sort = view.querySelector("#tour-sort");
+    search.addEventListener("input", () => { state.q = search.value; history.replaceState(null, "", address()); show(); });
+    sort.addEventListener("change", () => { state.sort = sort.value; history.replaceState(null, "", address()); show(); });
+    show();
   };
   if (!isAdmin()) { view.innerHTML = list; wire(); return; }
   const today = new Date().toISOString().slice(0, 10);
@@ -757,13 +789,59 @@ function wireTournamentAdmin(t) {
   });
 }
 
-async function pageTournament(id, tab = "matches") {
+/** The champion: winner of the last final, otherwise the top of a league table (null if neither is known). */
+async function tournamentChampion(t, matches) {
+  const final = matches.filter((m) => m.stage === "Final").pop();
+  const w = final ? winner(final) : null;
+  if (w && w !== "draw") return w === "home" ? [final.home_team_id, final.home_team_name] : [final.away_team_id, final.away_team_name];
+  if (!t.stages.some((s) => s.startsWith("Tour"))) return null;
+  const table = await api(`/tournaments/${t.id}/standings?stage_prefix=Tour`).catch(() => []);
+  return table[0] ? [table[0].team_id, table[0].team_name] : null;
+}
+
+/** "Обзор" tab: the key numbers, the champion or leader, the best scorers and the latest / next matches. */
+async function tournamentOverview(t, matches) {
+  const finished = matches.filter((m) => m.status === "finished");
+  const goals = finished.reduce((sum, m) => sum + m.home_score + m.away_score, 0);
+  const [champion, scorers] = await Promise.all([
+    t.status === "upcoming" ? null : tournamentChampion(t, matches),
+    api(`/tournaments/${t.id}/top-scorers?limit=3`),
+  ]);
+  const upcoming = matches.filter((m) => m.status === "scheduled" || m.status === "live").slice(0, 5);
+  const latest = finished.slice(-5).reverse();
+  const myTeam = currentUser?.role === "manager" && currentUser.teams?.[0];
+  const entry = t.status === "upcoming" && myTeam ? card("Заявка на турнир", html`<div class="pad">
+      Идёт приём заявок. Подать или отозвать заявку можно на странице вашей команды
+      <a class="link" href="#/team/${myTeam.id}">${esc(myTeam.name)} →</a></div>`) : "";
+  const numbers = [["Команд", t.team_count], ["Матчей", t.match_count], ["Сыграно", t.finished_match_count],
+    ["Голов", goals], ["Голов за матч", finished.length ? (goals / finished.length).toFixed(1) : "—"]];
+  const championTitle = t.status === "finished" ? "Чемпион" : "Лидер";
+  return html`<div class="grid-2">
+    <div>
+      ${card("О турнире", `<div class="stat-grid fit">${numbers.map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>
+        <div class="legend">${fmtDay(t.start_date)} — ${fmtDay(t.end_date)} · голы по официальному счёту завершённых матчей</div>`)}
+      ${entry}
+      ${upcoming.length ? card("Ближайшие матчи", upcoming.map((m) => matchRow(m, { showDate: true })).join("")) : ""}
+      ${card("Последние результаты", latest.length ? latest.map((m) => matchRow(m, { showDate: true })).join("") : empty("Матчей ещё не было"),
+        moreLink(`#/tournament/${t.id}/matches`, "Все матчи"))}
+    </div>
+    <div>
+      ${champion ? card(championTitle, html`<div class="champ"><span class="icon" aria-hidden="true">🏆</span>
+          <div class="grow">${teamLink(champion[0], champion[1])}</div></div>`) : ""}
+      ${card("Лучшие бомбардиры", scorersList(scorers), moreLink(`#/tournament/${t.id}/scorers`, "Все бомбардиры"))}
+    </div>
+  </div>`;
+}
+
+async function pageTournament(id, tab = "overview") {
   const [t, matches] = await Promise.all([api(`/tournaments/${id}`), api(`/tournaments/${id}/matches`)]);
-  const tabs = [["matches", "Матчи"], ["table", "Таблица"], ["scorers", "Бомбардиры"]];
+  const tabs = [["overview", "Обзор"], ["matches", "Матчи"], ["table", "Таблица"], ["scorers", "Бомбардиры"]];
   if (isAdmin()) tabs.push(["manage", "Управление"]);
-  else if (tab === "manage") tab = "matches";
+  else if (tab === "manage") tab = "overview";
   let body = "";
-  if (tab === "manage") {
+  if (tab === "overview") {
+    body = await tournamentOverview(t, matches);
+  } else if (tab === "manage") {
     const [enrolled, allTeams] = await Promise.all([api(`/tournaments/${id}/teams`), cached("/teams")]);
     body = tournamentAdmin(t, enrolled, allTeams);
   } else if (tab === "matches") {
@@ -891,7 +969,7 @@ async function pageMatch(id) {
   view.querySelector("#match-header").innerHTML = html`
     <section class="card match-card">
       <div class="card-head"><a href="#/tournament/${m.tournament_id}">${esc(tournament ? `${tournament.name} ${tournament.season}` : "Турнир")}</a>
-        <small>${esc(matchLabel(m))} · ${fmtDay(m.kickoff)}${fmtTime(m.kickoff) ? `, ${fmtTime(m.kickoff)}` : ""} · ${esc(m.venue)}</small>${favoriteButton(m)}</div>
+        <small>${esc(matchLabel(m))} · ${fmtDay(m.kickoff)}${kickoffTime(m) ? `, ${kickoffTime(m)}` : ""} · ${esc(m.venue)}</small>${favoriteButton(m)}</div>
       <div class="scoreboard">
         <a class="side" href="#/team/${m.home_team_id}">${teamBadge(m.home_team_name, "xl")}${esc(m.home_team_name)}</a>
         <div><div class="big">${m.status === "scheduled" ? "– : –" : `${m.home_score} : ${m.away_score}`}</div>
@@ -1059,40 +1137,67 @@ function wireMatchAdmin(m) {
   });
 }
 
-async function pageTeam(id) {
-  const [team, stats, matches, scorers, tournaments, users] = await Promise.all([
-    api(`/teams/${id}`), api(`/teams/${id}/stats`), api(`/teams/${id}/matches`),
-    api(`/teams/${id}/top-scorers?limit=15`), cached("/tournaments"), isAdmin() ? api("/users") : [],
-  ]);
-  const recent = [...matches].reverse();
+const TEAM_TABS = [["overview", "Обзор"], ["players", "Игроки"], ["matches", "Матчи"]];
+
+async function pageTeam(id, tab = "overview") {
+  const [team, matches, tournaments] = await Promise.all([api(`/teams/${id}`), api(`/teams/${id}/matches`), cached("/tournaments")]);
   const form = computeForm(matches)[team.id] || [];
   const their = tournaments.filter((t) => team.tournament_ids.includes(t.id));
-  // Managers already see the roster (with delete buttons) in "Управление командой"; everyone else gets this one.
-  const roster = canManageTeam(team) ? "" : card("Состав", team.players.length
+  let body;
+  if (tab === "players") body = await teamPlayersTab(team);
+  else if (tab === "matches") body = teamMatchesTab(matches);
+  else {
+    tab = "overview";
+    const [stats, scorers, users] = await Promise.all([
+      api(`/teams/${id}/stats`), api(`/teams/${id}/top-scorers?limit=5`), isAdmin() ? api("/users") : [],
+    ]);
+    body = html`
+      ${card("Статистика за всё время", `<div class="stat-grid">
+        ${[["Матчи", stats.played], ["Победы", stats.wins], ["Ничьи", stats.draws], ["Поражения", stats.losses],
+          ["Забито", stats.goals_for], ["Пропущено", stats.goals_against], ["Сухие", stats.clean_sheets],
+          ["Жёлтые", stats.yellow_cards], ["Красные", stats.red_cards]]
+          .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`)}
+      ${teamManageCard(team, users, tournaments)}
+      <div class="grid-2">
+        <div>${card("Последние матчи", matches.length ? [...matches].reverse().slice(0, 5).map((m) => matchRow(m, { showDate: true })).join("")
+          : empty("Матчей нет"), moreLink(`#/team/${id}/matches`, "Все матчи"))}</div>
+        <div>
+          ${card("Лучшие бомбардиры", scorersList(scorers, { showTeam: false }), moreLink(`#/team/${id}/players`, "Все игроки"))}
+          ${card("Турниры", their.map((t) => `<a class="list-row" href="#/tournament/${t.id}">${badge(short(t))}<div class="grow">${esc(t.name)} ${esc(t.season)}</div></a>`).join("") || empty("—"))}
+        </div>
+      </div>`;
+  }
+  view.innerHTML = html`
+    <div class="hero">${teamBadge(team.name, "xl")}<div><h1>${esc(team.name)}</h1>
+      <div class="sub">${team.faculty ? esc(team.faculty.name) + " · " : ""}${team.coach_name ? `тренер ${esc(team.coach_name)} · ` : ""}${their.length} турниров · ${team.players.length} игроков
+      ${form.length ? ` · форма <span class="form">${form.slice(-5).map((f) => `<i class="${f.r}">${{ W: "В", D: "Н", L: "П" }[f.r]}</i>`).join("")}</span>` : ""}</div></div></div>
+    <nav class="tabs" aria-label="Раздел команды">${TEAM_TABS.map(([k, l]) =>
+      `<a href="#/team/${id}${k === "overview" ? "" : `/${k}`}" class="${k === tab ? "active" : ""}"${k === tab ? ' aria-current="page"' : ""}>${l}</a>`).join("")}</nav>
+    ${body}`;
+  if (tab === "overview") wireTeamManage(team);
+}
+
+/** "Игроки": the current roster and what every player did for this team (GET /stats/players?team_id=). */
+async function teamPlayersTab(team) {
+  const page = await api(`/stats/players?team_id=${team.id}&limit=100`);
+  const roster = card("Состав", team.players.length
     ? `<div class="roster">${[...team.players].sort((x, y) => (x.jersey_number ?? 999) - (y.jersey_number ?? 999)).map((p) => html`
         <a class="list-row" href="#/player/${p.id}"><span class="pos">${p.jersey_number ?? "–"}</span>
           <div class="grow"><b>${esc(p.full_name)}</b></div>
           ${p.position ? `<span class="pill">${esc(POSITION_RU[p.position] || p.position)}</span>` : ""}</a>`).join("")}</div>`
     : empty("Состав пока не заполнен"), `${team.players.length} игроков`);
-  view.innerHTML = html`
-    <div class="hero">${teamBadge(team.name, "xl")}<div><h1>${esc(team.name)}</h1>
-      <div class="sub">${team.faculty ? esc(team.faculty.name) + " · " : ""}${team.coach_name ? `тренер ${esc(team.coach_name)} · ` : ""}${their.length} турниров · ${team.players.length} игроков
-      ${form.length ? ` · форма <span class="form">${form.slice(-5).map((f) => `<i class="${f.r}">${{ W: "В", D: "Н", L: "П" }[f.r]}</i>`).join("")}</span>` : ""}</div></div></div>
-    ${card("Статистика за всё время", `<div class="stat-grid">
-      ${[["Матчи", stats.played], ["Победы", stats.wins], ["Ничьи", stats.draws], ["Поражения", stats.losses],
-        ["Забито", stats.goals_for], ["Пропущено", stats.goals_against], ["Сухие", stats.clean_sheets],
-        ["Жёлтые", stats.yellow_cards], ["Красные", stats.red_cards]]
-        .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`)}
-    ${teamManageCard(team, users, tournaments)}
-    <div class="grid-2">
-      <div>${card("История матчей", recent.length ? recent.slice(0, 40).map((m) => matchRow(m, { showDate: true })).join("") : empty("Матчей нет"), `${matches.length}`)}</div>
-      <div>
-        ${roster}
-        ${card("Лучшие бомбардиры", scorersList(scorers, { showTeam: false }))}
-        ${card("Турниры", their.map((t) => `<a class="list-row" href="#/tournament/${t.id}">${badge(short(t))}<div class="grow">${esc(t.name)} ${esc(t.season)}</div></a>`).join("") || empty("—"))}
-      </div>
-    </div>`;
-  wireTeamManage(team);
+  const more = page.total > page.items.length ? `<div class="legend">Показаны ${page.items.length} из ${page.total} игроков с наибольшим числом голов.</div>` : "";
+  return `<div class="grid-2"><div>${card("Статистика игроков за команду", page.items.length
+    ? playerStatsTable(page.items, { showTeam: false }) + more + PLAYER_STATS_LEGEND : empty("Игроков пока нет"), `${page.total}`)}</div>
+    <div>${roster}</div></div>`;
+}
+
+/** "Матчи": upcoming fixtures first, then every played match (newest first). */
+function teamMatchesTab(matches) {
+  const upcoming = matches.filter((m) => m.status === "scheduled" || m.status === "live");
+  const played = matches.filter((m) => m.status === "finished" || m.status === "cancelled").reverse();
+  return `${upcoming.length ? card("Предстоящие матчи", upcoming.map((m) => matchRow(m, { showDate: true })).join(""), `${upcoming.length}`) : ""}
+    ${card("Сыгранные матчи", played.length ? played.map((m) => matchRow(m, { showDate: true })).join("") : empty("Матчей ещё не было"), `${played.length}`)}`;
 }
 
 async function pagePlayer(id) {
@@ -1116,8 +1221,17 @@ async function pagePlayer(id) {
 const peopleTabs = (active) => `<nav class="tabs" aria-label="Раздел">${[["#/teams", "Команды"], ["#/players", "Игроки"]]
   .map(([href, label]) => `<a href="${href}" class="${href === active ? "active" : ""}"${href === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>`;
 
+const winShare = (t) => (t.played ? t.wins / t.played : -1);
+const TEAM_SORTS = [
+  ["name", "По названию", (x, y) => x.team_name.localeCompare(y.team_name)],
+  ["played", "По числу матчей", (x, y) => y.played - x.played],
+  ["wins", "По победам", (x, y) => y.wins - x.wins],
+  ["share", "По проценту побед", (x, y) => winShare(y) - winShare(x) || y.played - x.played],
+];
+
 async function pageTeams() {
-  const [teams, faculties] = await Promise.all([cached("/teams"), cached("/faculties")]);
+  // GET /stats/teams: every team with roster size and all-time results in one request.
+  const [teams, faculties] = await Promise.all([api("/stats/teams"), cached("/faculties")]);
   const facultyCode = Object.fromEntries(faculties.map((f) => [f.id, f.code]));
   view.innerHTML = peopleTabs("#/teams") + card("Команды", html`
     <div class="filters">
@@ -1125,41 +1239,60 @@ async function pageTeams() {
         placeholder="Поиск команды по названию…" aria-controls="team-results">
       ${faculties.length ? `<select id="team-faculty" class="select" aria-label="Факультет"><option value="">Все факультеты</option>
         ${faculties.map((f) => `<option value="${f.id}">${esc(f.code)} — ${esc(f.name)}</option>`).join("")}</select>` : ""}
+      <select id="team-sort" class="select" aria-label="Сортировка">${TEAM_SORTS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>
     </div>
-    <div id="team-results"></div>`, '<span id="team-count" aria-live="polite"></span>');
+    <div id="team-results"></div>
+    <div class="legend">Матчи и результаты — по официальному счёту завершённых матчей; игроки — текущий состав.</div>`,
+    '<span id="team-count" aria-live="polite"></span>');
   const input = view.querySelector("#team-filter");
   const faculty = view.querySelector("#team-faculty");
+  const sort = view.querySelector("#team-sort");
   const results = view.querySelector("#team-results");
   const count = view.querySelector("#team-count");
 
   function filterTeams() {
     const query = input.value.trim().toLowerCase();
     const fid = faculty?.value || "";
-    const matches = teams.filter((team) => team.name.toLowerCase().includes(query) && (!fid || String(team.faculty_id) === fid));
-    count.textContent = matches.length === teams.length ? String(teams.length) : `${matches.length} из ${teams.length}`;
-    results.innerHTML = matches.length
-      ? `<div class="team-grid">${matches.map((t) => html`<a href="#/team/${t.id}">${teamBadge(t.name)}
-          <span>${esc(t.name)}${facultyCode[t.faculty_id] ? `<small>${esc(facultyCode[t.faculty_id])}</small>` : ""}</span></a>`).join("")}</div>`
+    const order = TEAM_SORTS.find(([v]) => v === sort.value)[2];
+    const shown = teams.filter((team) => team.team_name.toLowerCase().includes(query) && (!fid || String(team.faculty_id) === fid))
+      .sort((x, y) => order(x, y) || x.team_name.localeCompare(y.team_name));
+    count.textContent = shown.length === teams.length ? String(teams.length) : `${shown.length} из ${teams.length}`;
+    results.innerHTML = shown.length
+      ? `<div class="team-grid">${shown.map((t) => html`<a href="#/team/${t.team_id}">${teamBadge(t.team_name)}
+          <span>${esc(t.team_name)}${facultyCode[t.faculty_id] ? `<small>${esc(facultyCode[t.faculty_id])}</small>` : ""}
+            <small class="team-numbers">Игроков ${t.players} · Матчей ${t.played}</small>
+            <small class="team-numbers"><span class="w">${t.wins} В</span> · ${t.draws} Н · <span class="l">${t.losses} П</span></small>
+          </span></a>`).join("")}</div>`
       : empty(query || fid ? "Команды не найдены" : "Команд пока нет");
   }
   input.addEventListener("input", filterTeams);
   faculty?.addEventListener("change", filterTeams);
+  sort.addEventListener("change", filterTeams);
   filterTeams();
 }
 
-function playerStatsTable(rows) {
-  return `<div class="table-wrap"><table>
-    <thead><tr><th>#</th><th class="l">Игрок</th><th class="l">Команда</th><th title="Голы">Голы</th><th title="Голевые передачи">Пасы</th><th title="Голы + передачи">Г+П</th></tr></thead>
+const PLAYER_SORTS = [["goals", "По голам"], ["assists", "По передачам"], ["goal_contributions", "По голам + передачам"],
+  ["matches", "По матчам"], ["yellow_cards", "По жёлтым"], ["red_cards", "По красным"], ["name", "По имени"]];
+const PLAYER_STATS_LEGEND = `<div class="legend">М — матчи, в которых у игрока есть гол, пас или карточка: составов в протоколах нет.
+  ЖК / КК — жёлтые и красные карточки.</div>`;
+
+/** Players with goals, assists, matches and cards (rows of GET /stats/players). `start` numbers the rows. */
+function playerStatsTable(rows, { showTeam = true, start = 0, sort = "goals" } = {}) {
+  const cols = [["goals", "Г", "Голы"], ["assists", "П", "Голевые передачи"], ["matches", "М", "Матчи с событиями"],
+    ["yellow_cards", "ЖК", "Жёлтые карточки"], ["red_cards", "КК", "Красные карточки"]];
+  const sorted = (key) => (key === sort || (sort === "goal_contributions" && (key === "goals" || key === "assists")) ? ' class="sorted"' : "");
+  return `<div class="table-wrap"><table class="player-stats">
+    <thead><tr><th>#</th><th class="l">Игрок</th>${cols.map(([key, short, title]) => `<th title="${title}"${sorted(key)}>${short}</th>`).join("")}</tr></thead>
     <tbody>${rows.map((r, i) => html`<tr>
-      <td><span class="pos ${i < 3 ? "top" : ""}">${i + 1}</span></td>
-      <td class="l"><a class="team-cell" href="#/player/${r.player_id}">${badge(r.player_name)}<b>${esc(r.player_name)}</b></a></td>
-      <td class="l">${teamLink(r.team_id, r.team_name)}</td>
-      <td><b>${r.goals}</b></td><td>${r.assists}</td><td>${r.goals + r.assists}</td></tr>`).join("")}</tbody></table></div>`;
+      <td><span class="pos ${start + i < 3 && sort !== "name" ? "top" : ""}">${start + i + 1}</span></td>
+      <td class="l"><div class="team-cell player-cell">${badge(r.player_name)}<div>
+        <a href="#/player/${r.player_id}"><b>${esc(r.player_name)}</b></a>
+        ${showTeam ? `<a class="sub-line" href="#/team/${r.team_id}">${teamBadge(r.team_name, "sm")}${esc(r.team_name)}</a>` : ""}</div></div></td>
+      ${cols.map(([key]) => `<td${sorted(key)}>${key === "goals" ? `<b>${r[key]}</b>` : r[key]}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
 async function pagePlayers() {
   const [teams, tournaments] = await Promise.all([cached("/teams"), cached("/tournaments")]);
-  const teamName = Object.fromEntries(teams.map((t) => [t.id, t.name]));
   const seasons = [...new Set(tournaments.map((t) => t.season))].sort().reverse();
   view.innerHTML = peopleTabs("#/players") + card("Игроки", html`
     <div class="filters">
@@ -1168,53 +1301,55 @@ async function pagePlayers() {
         ${[...teams].sort((x, y) => x.name.localeCompare(y.name)).map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>
       <select id="player-season" class="select" aria-label="Сезон"><option value="">Все сезоны</option>
         ${seasons.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select>
-      <select id="player-sort" class="select" aria-label="Сортировка"><option value="goals">По голам</option><option value="assists">По передачам</option></select>
+      <select id="player-sort" class="select" aria-label="Сортировка">${PLAYER_SORTS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>
     </div>
-    <div id="player-results" aria-live="polite">${skeletonRows(8)}</div>`);
+    <div id="player-results" aria-live="polite">${skeletonRows(8)}</div>
+    <div class="alert error alert-box" role="alert" hidden></div>
+    <button class="recent-more" type="button" hidden>Показать ещё</button>
+    ${PLAYER_STATS_LEGEND}<div class="legend">Под именем — команда, где игрок играет сейчас; цифры — за все его команды
+      (если выбрана команда — только за неё).</div>`, '<span id="player-count" aria-live="polite"></span>');
   const search = view.querySelector("#player-search");
   const team = view.querySelector("#player-team");
   const season = view.querySelector("#player-season");
   const sort = view.querySelector("#player-sort");
   const box = view.querySelector("#player-results");
-  let request = 0, timer;
+  const count = view.querySelector("#player-count");
+  const errorBox = view.querySelector(".alert");
+  const more = view.querySelector(".recent-more");
+  const pageSize = 25;
+  let request = 0, timer, shown = [];
 
-  async function update() {
-    const mine = ++request;  // only the newest answer is shown when the user types quickly
-    const q = search.value.trim();
-    const byName = q.length >= 2;
-    season.disabled = sort.disabled = byName;  // a name search lists players, not statistics
-    box.innerHTML = skeletonRows(6);
+  // GET /stats/players: one page at a time; "Показать ещё" adds the next page.
+  async function load(reset) {
+    const mine = reset ? ++request : request;  // only the newest filter's answers are shown
+    if (reset) { shown = []; box.innerHTML = skeletonRows(6); }
+    more.disabled = true;
+    errorBox.hidden = true;
     try {
-      if (byName) {
-        const params = new URLSearchParams({ search: q });
-        if (team.value) params.set("team_id", team.value);
-        const players = await api(`/players?${params}`);
-        if (mine !== request) return;
-        box.innerHTML = players.length ? players.slice(0, 100).map((p) => html`<a class="list-row" href="#/player/${p.id}">
-            ${badge(p.full_name)}<div class="grow"><b>${esc(p.full_name)}</b>
-            <div class="sub-line">${teamBadge(teamName[p.team_id] || "?", "sm")}${esc(teamName[p.team_id] || "")}</div></div>
-            ${p.position ? `<span class="pill">${esc(POSITION_RU[p.position] || p.position)}</span>` : ""}
-            ${p.jersey_number ? `<span class="pos" title="Номер">${p.jersey_number}</span>` : ""}</a>`).join("")
-          : empty("Игроки не найдены");
-        return;
-      }
-      const params = new URLSearchParams({ limit: "100" });
+      const q = search.value.trim();
+      const params = new URLSearchParams({ sort: sort.value, limit: String(pageSize), offset: String(shown.length) });
+      if (q.length >= 2) params.set("search", q);
       if (team.value) params.set("team_id", team.value);
       if (season.value) params.set("season", season.value);
-      const rows = await api(`/stats/top-scorers?${params}`);
+      const page = await api(`/stats/players?${params}`);
       if (mine !== request) return;
-      const key = sort.value;
-      rows.sort((x, y) => y[key] - x[key] || y.goals - x.goals || y.assists - x.assists);
-      box.innerHTML = rows.length ? playerStatsTable(rows) +
-          '<div class="legend">Показаны игроки, забившие хотя бы один гол (до 100). Чтобы найти любого игрока, введите имя.</div>'
-        : empty("С такими фильтрами голов нет");
+      shown = shown.concat(page.items);
+      count.textContent = page.total ? `${shown.length} из ${page.total}` : "0";
+      box.innerHTML = shown.length ? playerStatsTable(shown, { sort: sort.value }) : empty(q.length >= 2 ? "Игроки не найдены" : "С такими фильтрами игроков нет");
+      more.hidden = shown.length >= page.total;
     } catch (err) {
-      if (mine === request) box.innerHTML = empty(err.message);
+      if (mine !== request) return;
+      if (!shown.length) box.innerHTML = "";
+      errorBox.textContent = err.message;
+      errorBox.hidden = false;
+    } finally {
+      more.disabled = false;
     }
   }
-  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(update, 300); });
-  [team, season, sort].forEach((select) => select.addEventListener("change", update));
-  await update();
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load(true), 300); });
+  [team, season, sort].forEach((select) => select.addEventListener("change", () => load(true)));
+  more.onclick = () => load(false);
+  await load(true);
 }
 
 const MATCH_FILTERS = [["", "Все"], ["finished", "Завершённые"], ["live", "Live"], ["scheduled", "Запланированные"], ["cancelled", "Отменённые"]];
@@ -1406,7 +1541,9 @@ async function pageAccount() {
   renderAccountNav();
   const admin = me.role === "admin";
   const manager = me.role === "manager";
-  const [faculties, users] = await Promise.all([cached("/faculties"), admin ? api("/users") : []]);
+  const [faculties, users, favorites] = await Promise.all([
+    cached("/faculties"), admin ? api("/users") : [], api("/favorites").catch(() => null),
+  ]);
   const teams = me.teams.length
     ? me.teams.map((t) => `<a class="list-row" href="#/team/${t.id}">${teamBadge(t.name)}<div class="grow">${esc(t.name)}</div><span class="muted">${admin || manager ? "управлять →" : "открыть →"}</span></a>`).join("")
     : empty(admin ? "Вы не менеджер ни одной команды (как администратор вы управляете всеми)"
@@ -1424,18 +1561,21 @@ async function pageAccount() {
       <button class="btn ghost push" id="logout-btn">Выйти</button></div>
     <div class="grid-2">
       <div>
+        ${accountShortcuts(me)}
         ${card("Мои команды", teams, `${me.teams.length}`)}
         ${teamTools}
+        ${favoritesCard(favorites)}
       </div>
       <div>
         ${profileCard(me)}
         ${passwordCard(me)}
       </div>
     </div>
-    ${admin ? usersCard(me, users) : ""}
-    ${admin ? facultiesCard(faculties) : ""}`;
+    ${admin ? `<div id="users-card">${usersCard(me, users)}</div>` : ""}
+    ${admin ? `<div id="faculties-card">${facultiesCard(faculties)}</div>` : ""}`;
 
   view.querySelector("#logout-btn").onclick = logout;
+  view.querySelectorAll("[data-jump]").forEach((b) => b.onclick = () => document.getElementById(b.dataset.jump)?.scrollIntoView({ block: "start" }));
   if (admin) wireFaculties();
   const teamFormEl = view.querySelector("#team-form");
   if (teamFormEl) onSubmit(teamFormEl, async (data) => {
@@ -1448,6 +1588,34 @@ async function pageAccount() {
   });
   wireProfile(me);
   wireUserActions();
+}
+
+/** Shortcuts on the account page: the admin panel for administrators, the own team for managers. */
+function accountShortcuts(me) {
+  const row = (label, hint, arrow) => `<div class="grow"><b>${label}</b><div class="muted">${hint}</div></div><span class="muted" aria-hidden="true">${arrow}</span>`;
+  const link = (href, label, hint) => `<a class="list-row" href="${href}">${row(label, hint, "→")}</a>`;
+  const jump = (id, label, hint) => `<button type="button" class="list-row as-link" data-jump="${id}">${row(label, hint, "↓")}</button>`;
+  if (me.role === "admin") return card("Админ-панель", [
+    jump("users-card", "Пользователи и роли", "Сделать менеджером, заблокировать, удалить"),
+    link("#/tournaments", "Турниры", "Создать турнир, принять заявки, назначить матчи — вкладка «Управление»"),
+    link("#/matches?status=scheduled", "Запланированные матчи", "Начать матч и вести счёт в live"),
+    jump("faculties-card", "Факультеты", "Добавить, переименовать или удалить факультет"),
+  ].join(""), "администратор");
+  const team = me.teams[0];
+  if (me.role === "manager" && team) return card("Моя команда", [
+    link(`#/team/${team.id}`, esc(team.name), "Данные команды, состав и заявки на турниры"),
+    link(`#/team/${team.id}/players`, "Игроки", "Состав и статистика игроков за команду"),
+    link("#/tournaments?status=upcoming", "Открытые турниры", "Турниры, на которые можно подать заявку"),
+  ].join(""), "менеджер");
+  return "";
+}
+
+/** The newest favourite matches (GET /favorites); `favorites` is null if they could not be loaded. */
+function favoritesCard(favorites) {
+  if (favorites == null) return "";
+  const body = favorites.length ? favorites.slice(0, 5).map((m) => matchRow(m, { showDate: true })).join("")
+    : empty("Добавляйте матчи звёздочкой ☆ — они появятся здесь");
+  return card("Избранные матчи", body, favorites.length > 5 ? moreLink("#/favorites", `Все ${favorites.length}`) : `${favorites.length}`);
 }
 
 function teamForm(faculties, ownerSelect = "") {
@@ -1841,9 +2009,9 @@ results.addEventListener("click", () => { results.hidden = true; search.value = 
 const routes = [
   [/^#?\/?$/, pageHome],
   [/^#\/tournaments$/, pageTournaments],
-  [/^#\/tournament\/(\d+)(?:\/(matches|table|scorers|manage))?/, pageTournament],
+  [/^#\/tournament\/(\d+)(?:\/(overview|matches|table|scorers|manage))?/, pageTournament],
   [/^#\/match\/(\d+)$/, pageMatch],
-  [/^#\/team\/(\d+)$/, pageTeam],
+  [/^#\/team\/(\d+)(?:\/(overview|players|matches))?$/, pageTeam],
   [/^#\/teams$/, pageTeams],
   [/^#\/favorites$/, pageFavorites],
   [/^#\/player\/(\d+)$/, pagePlayer],
@@ -1853,15 +2021,15 @@ const routes = [
   [/^#\/register$/, pageRegister],
   [/^#\/account$/, pageAccount],
 ];
-/** The menu item to highlight. Tournament pages belong to "Турниры"; player pages to "Игроки" when the menu
- *  has that item (mobile menu), otherwise to "Команды" (top bar). */
+/** The menu item to highlight. Tournament pages belong to "Турниры", match pages to "Матчи", player pages to
+ *  "Игроки" (or "Команды" in a menu without that item). */
 function navTarget(hash, hrefs) {
   const path = hash.split("?")[0];
   if (/^#?\/?$/.test(path)) return "#/";
   if (/^#\/tournaments?\b/.test(path)) return "#/tournaments";
   if (/^#\/players?\b/.test(path)) return hrefs.includes("#/players") ? "#/players" : "#/teams";
   if (/^#\/teams?\b/.test(path)) return "#/teams";
-  if (/^#\/matches\b/.test(path)) return "#/matches";
+  if (/^#\/match(es)?\b/.test(path)) return "#/matches";
   if (/^#\/favorites\b/.test(path)) return "#/favorites";
   return null;
 }
