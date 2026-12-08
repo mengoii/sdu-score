@@ -49,16 +49,29 @@ Instead of the real history you can load small demo data with `python -m app.see
 `app/seed.py`), 4 faculties, 4 teams with 8 players each, and the "SDU Autumn Cup" tournament
 (ongoing, 4 matches played, 2 scheduled for 2026-11-26).
 
-Run the automated checks with `pytest`. They use `TEST_DATABASE_URL` (a separate database that
+Run the automated checks with `pytest` (105 tests). They use `TEST_DATABASE_URL` (a separate database that
 docker compose creates for you) and are skipped if it isn't set.
 
 ## SDU football assistant (Gemini)
 
-Ask about any SDU player from the homepage or a match page. Player profiles include
-recorded goals, assists and cards by calendar year across tournaments. On match pages
-you can also ask about the open fixture or its tournament goalscorers. The FastAPI
-endpoint `POST /assistant/ask` takes `question` and an optional `match_id`. Gemini selects the database lookup and the
-server returns a plain-text answer with links to the relevant SDU Score records.
+Ask about SDU players, teams and tournaments from the homepage, a match, tournament, team or player page,
+or the player comparison. The endpoint `POST /assistant/ask` takes `question` and, optionally, the page it was
+asked on: `match_id`, `team_id` or `tournament_id` (an unknown id → 404), and `previous_player_id` (the player
+"he" refers to). Gemini picks one or more database lookups (tools), the server runs them and Gemini writes a
+plain-text answer; the server adds links to the SDU Score pages the facts came from.
+
+| Tool | What it returns |
+|------|-----------------|
+| `player_records` | a player found by name: profile, goals / assists / cards by calendar year and for the career |
+| `top_scorers` | the top ten scorers: all-time, one season or one tournament |
+| `team_records` | a team found by name (or the open team page): results, win rate, last results, results per tournament, leading players |
+| `tournament_summary` | a tournament (or the open one): status, table, group tables, bracket, top scorers, champion or leader |
+| `compare_players` | two players found by name, side by side (the numbers of the comparison page) |
+| `fixture_history`, `match_report`, `tournament_scorers` | on a match page: form and head-to-head before kickoff, the timeline, the tournament's scorers |
+
+The tools use the same services as the website pages, so the assistant's numbers are the site's numbers.
+A name that matches nobody or several people, or a wrong tournament id, comes back as "no record" or a list of
+candidates, never as invented data; the instructions also ask Gemini to call any prediction an estimate.
 
 Create a [Gemini API key in Google AI Studio](https://aistudio.google.com/apikey).
 Set `GEMINI_API_KEY` in your local `.env` and restart FastAPI. On Render, set the
@@ -184,12 +197,14 @@ app/
   bootstrap.py      first start of a deployment: import the history into an empty DB, create the admin from env
   enums.py          positions, tournament/match statuses, event types
   schemas/          Pydantic request/response models (validation)
-  services/         business logic (all rules live here; auth.py, users.py, permissions.py for accounts)
+  services/         business logic (all rules live here; auth.py, users.py, permissions.py for accounts;
+                    stats.py for every statistic, bracket.py for the knockout bracket, assistant.py for Gemini)
   db/               SQLAlchemy base, models (tables + relationships), engine and session
   repositories/     Store/Table interface and its SQLAlchemy implementation
   routers/          thin HTTP handlers grouped by resource (auth.py, users.py, faculties.py, teams.py, ...)
   importers/        Telegram channel parser (sfa_parser.py) and database import (sfa_import.py)
-  static/           the website: index.html, app.css, app.js (served at /)
+  static/           the website (served at /): index.html, app.css, app.js (pages, router, helpers) and one file
+                    per feature: bracket.js, compare.js, charts.js (team analytics), calendar.js, result-card.js
   seed.py           demo data, created through the services (python -m app.seed)
 alembic/            migration environment and versions
 data/               Telegram channel export used for the import
@@ -198,7 +213,8 @@ scripts/start.sh    production start: alembic upgrade head -> bootstrap -> uvico
 render.yaml         Render Blueprint: web service + PostgreSQL + environment variables
 docker-compose.yml  PostgreSQL for development and tests
 tests/              end-to-end API tests against PostgreSQL (test_auth.py: registration, login, roles, ownership;
-                    test_deploy.py: production settings and the first-start bootstrap)
+                    test_deploy.py: production settings and the first-start bootstrap; test_stats.py,
+                    test_bracket.py, test_team_analytics.py, test_calendar.py, test_assistant*.py: the features below)
 ```
 
 Routers only parse the request and call a service. Services hold every business rule and talk to
@@ -229,6 +245,17 @@ recorded through the API.
 `app/static/` — no build step, served by FastAPI at `/`, uses the same REST API:
 home (latest results, all-time top scorers, champions), tournament (matches by stage, league/group tables with
 form, top scorers), match (score, timeline, head-to-head), team and player pages, search.
+
+| Page | Address | What it shows |
+|------|---------|---------------|
+| Tournament | `#/tournament/{id}/overview`, `…/matches`, `…/bracket`, `…/table`, `…/scorers` | key numbers, champion or leader, the knockout bracket ("Сетка", only for tournaments with knockout rounds), tables, scorers |
+| Matches | `#/matches`, `#/matches/upcoming`, `#/matches/calendar` | all matches (status, tournament, team and date filters), upcoming matches, a month calendar (a list on phones) |
+| Teams / players | `#/teams`, `#/players`, `#/players/compare?a=&b=` | all teams with results; every player with goals, assists, matches and cards (search, team, season, sort); two players side by side |
+| Team | `#/team/{id}`, `…/players`, `…/matches`, `…/analytics` | overview, what each player did for the team, matches, analytics (win rate, last ten results, results per tournament, leaders) |
+
+The bracket, comparison, analytics charts and calendar live in their own files (`bracket.js`, `compare.js`,
+`charts.js`, `calendar.js`); the charts are plain HTML/CSS bars, and win/draw/loss colours always carry their
+letter and number, so they are readable without colour.
 
 Accounts on the website (Assignment 7): **Войти / Регистрация** in the top bar (`#/login`, `#/register`) use
 `POST /auth/login` and `POST /auth/register`; the JWT is kept in the browser's localStorage and sent as
@@ -328,7 +355,7 @@ Problems found while integrating and how they were fixed:
 
 **AI use.** We used an AI coding assistant (Claude Code) to review the code against each assignment, suggest an
 implementation, write tests, and explain errors from logs and screenshots. Every change was read by us, run
-locally, checked with `pytest` (55 tests) and by clicking through the website before it was committed.
+locally, checked with `pytest` (55 tests then, 105 now) and by clicking through the website before it was committed.
 Production secrets are generated by Render and were never shared with the AI tool or committed.
 
 ## Data model
@@ -368,9 +395,41 @@ Match 1──* MatchEvent       (goal, own goal, yellow card, red card; scorer, 
 
 **4. Standings & statistics**
 - `GET /tournaments/{id}/standings` — 3 points for a win, 1 for a draw; ties broken by goal difference, then goals scored.
-- `GET /tournaments/{id}/top-scorers?limit=10`
+- `GET /tournaments/{id}/top-scorers?limit=10`, `GET /stats/top-scorers?tournament_id=&team_id=&season=`
 - `GET /teams/{id}/stats?tournament_id=` and `GET /players/{id}/stats?tournament_id=`
 - Filters: `GET /matches?tournament_id=&team_id=&status=&date_from=&date_to=`, `GET /players?team_id=&position=&search=`, …
+
+New read-only endpoints (public, no migrations were needed):
+
+| Endpoint | What |
+|----------|------|
+| `GET /stats/players?tournament_id=&season=&team_id=&search=&sort=&limit=&offset=` | the players directory: goals, assists, goal + assist, matches, cards (one page) |
+| `GET /stats/players/compare?ids=1&ids=2` | two different players side by side, plus goals per match |
+| `GET /stats/teams` | every team with roster size and all-time results |
+| `GET /teams/{id}/analytics?tournament_id=` | team stats plus win rate, goals per match, last ten results, results per tournament, leaders |
+| `GET /tournaments/{id}/bracket` | the knockout bracket built from the recorded matches |
+
+## How the numbers are counted
+
+Every number on the site and in the assistant comes from one place, so pages never disagree:
+
+- **Players** (`player_table()` in `app/services/stats.py`): only events of live and finished matches count.
+  Goals are goal events (own goals are counted separately); an assist is a goal with that player as assistant.
+  **Matches** are the matches where the player has any recorded event (goal, own goal, card) or an assist: the
+  match reports have no line-ups, so a player who played without one of those isn't counted. Goals per match = goals / those matches.
+- **Teams**: results use the official score of finished matches; a draw decided on penalties is a draw
+  (win rate = wins / matches). Cancelled and scheduled matches don't count.
+- **Bracket** (`app/services/bracket.py`): a tie is every match of one knockout round between the same two teams.
+  The winner is the team that plays in a later round; otherwise, in a semi-final, the team that doesn't play
+  the 3rd-place match; otherwise the recorded score (aggregate, then penalties). If the score disagrees with
+  who went through, the tie is marked "счёт неполный"; with no evidence the winner stays "?". Nothing is filled in
+  except an unrecorded final whose two finalists are known.
+- **Champion**: the winner of the recorded final. A tournament with knockout rounds but no recorded final has no
+  champion. A league's table leader is shown as "Лидер", and as "Чемпион" once the tournament is finished.
+
+**Match times.** Kick-offs are stored as Almaty wall-clock time without a time zone. Imported matches only have
+the time the result was posted to Telegram, not the real kick-off, so for them (`kickoff_time_known: false`)
+the site shows the date only. Matches created through the API show their time.
 
 ## Status codes
 
