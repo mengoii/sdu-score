@@ -17,7 +17,10 @@ router = APIRouter(
 
 
 class MatchQuestion(BaseModel):
+    """A question and the page it was asked on: a match, a team or a tournament (all optional)."""
     match_id: int | None = Field(default=None, gt=0)
+    team_id: int | None = Field(default=None, gt=0)
+    tournament_id: int | None = Field(default=None, gt=0)
     previous_player_id: int | None = Field(default=None, gt=0)
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 
@@ -34,7 +37,8 @@ class MatchAnswer(BaseModel):
 
 @router.post("/ask", response_model=MatchAnswer)
 def ask(data: MatchQuestion, store=Depends(get_store)):
-    return answer_question(store, data.match_id, data.question, data.previous_player_id)
+    return answer_question(store, data.match_id, data.question, data.previous_player_id,
+                           team_id=data.team_id, tournament_id=data.tournament_id)
 
 
 @router.post("/matches/{match_id}/preview", response_model=MatchAnswer)

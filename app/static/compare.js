@@ -1,7 +1,7 @@
 // SDU Score — player comparison: #/players/compare?a=ID&b=ID.
 // Two slots: find a player in each, then GET /stats/players/compare shows their all-time numbers side by side.
 // The numbers are the ones of the players directory and the player pages. Uses the helpers of app.js
-// (api, cached, html, esc, card, badge, teamBadge, peopleTabs, toast), which are loaded before a page opens.
+// (api, cached, html, esc, card, badge, teamBadge, peopleTabs, toast, assistantPanel), loaded before a page opens.
 
 /** [key, label, better]: `better` marks the larger value; cards and own goals are shown without a "winner". */
 const COMPARE_ROWS = [
@@ -56,6 +56,12 @@ async function pagePlayersCompare() {
     '<button type="button" class="btn small ghost" id="compare-clear">Очистить</button>');
   const result = view.querySelector("#compare-result");
   let searchRequest = 0, timer;
+
+  // The AI assistant under the comparison; the example uses the chosen players, else the two best scorers.
+  const pair = slots.a && slots.b ? [slots.a.player_name, slots.b.player_name]
+    : (await api("/stats/top-scorers?limit=2").catch(() => [])).map((r) => r.player_name);
+  view.append(assistantPanel({ title: "Спросить о сравнении игроков",
+    examples: pair.length === 2 ? [`Сравни ${pair[0]} и ${pair[1]}`, `Кто забивает чаще: ${pair[0]} или ${pair[1]}?`] : [] }));
 
   function syncAddress() {
     const query = new URLSearchParams();

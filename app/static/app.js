@@ -574,8 +574,11 @@ async function pageHome() {
     }
   };
   // Example questions use real names from the scorers list (the assistant looks players up by name).
-  view.querySelector("#featured").after(matchAssistant(undefined, scorers.slice(0, 2).map((r, i) =>
-    i ? `Расскажи статистику игрока ${r.player_name}` : `Сколько голов забил ${r.player_name} в этом году?`)));
+  const lastFinished = tournaments.find((t) => t.status === "finished");  // newest first
+  view.querySelector("#featured").after(assistantPanel({ examples: [
+    ...scorers.slice(0, 2).map((r, i) => i ? `Расскажи статистику игрока ${r.player_name}` : `Сколько голов забил ${r.player_name} в этом году?`),
+    ...(lastFinished ? [`Кто стал чемпионом ${lastFinished.name} ${lastFinished.season}?`] : []),
+  ] }));
   const list = view.querySelector("#recent-matches");
   const more = view.querySelector(".recent-more");
   const errorBox = view.querySelector("#recent-error");
@@ -898,21 +901,32 @@ async function pageTournament(id, tab = "overview") {
     location.hash = `#/tournament/${id}/matches` + (b.dataset.stage ? `?stage=${encodeURIComponent(b.dataset.stage)}` : "");
   });
   if (tab === "manage") wireTournamentAdmin(t);
+  if (tab === "overview" && t.status !== "upcoming") {
+    const name = `${t.name} ${t.season}`;
+    view.querySelector(".tabs").after(assistantPanel({ tournamentId: t.id, title: "Спросить о турнире", examples: [
+      t.status === "finished" ? `Кто стал чемпионом ${name}?` : `Кто лидирует в ${name}?`,
+      `Кто лучший бомбардир ${name}?`,
+      ...(hasBracket(t) ? ["Как прошли полуфиналы?"] : []),
+    ] }));
+  }
   markSidebar(id);
 }
 
-/** The collapsible AI assistant (POST /assistant/ask). `examples` are clickable sample questions. */
-function matchAssistant(matchId, examples = []) {
+/** The collapsible AI assistant (POST /assistant/ask). The page it is on goes with every question — `matchId`,
+ *  `teamId`, `tournamentId`, or `playerId` (sent as the player "he" refers to) — so "this team" or "he" can be
+ *  understood. `examples` are clickable sample questions with real names from the page. */
+function assistantPanel({ matchId, teamId, tournamentId, playerId, title = "Спросить о турнирах, командах и игроках",
+  examples = [] } = {}) {
   const panel = document.createElement("details");
   panel.className = "card match-assistant";
   panel.dataset.match = String(matchId);
   panel.innerHTML = html`<summary>
       <span class="assistant-mark" aria-hidden="true">✦</span>
-      <span class="assistant-heading"><small>ИИ-помощник</small><strong>${matchId ? "Спросить о матче или игроке" : "Спросить об игроке"}</strong></span>
+      <span class="assistant-heading"><small>ИИ-помощник</small><strong>${esc(title)}</strong></span>
     </summary>
     <form class="form">
       <label>Ваш вопрос<input type="text" name="question" maxlength="600" required
-        placeholder="${esc(examples[0] || "Задайте вопрос о матче или игроке")}" autocomplete="off"></label>
+        placeholder="${esc(examples[0] || "Задайте вопрос о турнире, команде или игроке")}" autocomplete="off"></label>
       ${examples.length ? `<div class="assistant-examples" aria-label="Примеры вопросов">${examples.map((q) =>
         `<button type="button" data-example="${esc(q)}">${esc(q)}</button>`).join("")}</div>` : ""}
       <button class="btn primary" type="submit">Спросить</button>
@@ -922,15 +936,16 @@ function matchAssistant(matchId, examples = []) {
   const output = panel.querySelector(".assistant-result");
   const input = panel.querySelector("input[name=question]");
   panel.querySelectorAll("[data-example]").forEach((b) => b.onclick = () => { input.value = b.dataset.example; input.focus(); });
-  let previousPlayerId;
+  let previousPlayerId = playerId;
   onSubmit(panel.querySelector("form"), async ({ question }) => {
     output.innerHTML = '<div class="thinking"><span class="spinner" aria-hidden="true"></span>Ищу ответ в базе SDU Score…</div>';
     try {
       const { answer, sources } = await api("/assistant/ask", {
-        method: "POST", json: { match_id: matchId, previous_player_id: previousPlayerId, question: question.trim() },
+        method: "POST", json: { match_id: matchId, team_id: teamId, tournament_id: tournamentId,
+          previous_player_id: previousPlayerId, question: question.trim() },
       });
       const playerSource = sources.length === 1 && /^#\/player\/(\d+)$/.exec(sources[0].href);
-      previousPlayerId = playerSource ? Number(playerSource[1]) : undefined;
+      previousPlayerId = playerSource ? Number(playerSource[1]) : playerId;
       output.innerHTML = html`<p>${esc(answer)}</p>${sources.length ? `<div class="assistant-sources">Источник:
         ${sources.map((s) => `<a class="link" href="${esc(s.href)}">${esc(s.label)}</a>`).join(" · ")}</div>` : ""}`;
     } catch (err) {
@@ -979,8 +994,8 @@ async function pageMatch(id) {
   // The scoreboard refreshes during live matches. Keep the question and answer mounted.
   if (view.querySelector(".match-assistant")?.dataset.match !== String(m.id)) {
     view.innerHTML = '<div id="match-header"></div><div id="match-body"></div>';
-    view.querySelector("#match-header").after(matchAssistant(m.id,
-      ["Кто забил в этом матче?", "Кто получил карточку в этом матче?", "Кто лучший бомбардир турнира?"]));
+    view.querySelector("#match-header").after(assistantPanel({ matchId: m.id, title: "Спросить о матче или игроке",
+      examples: ["Кто забил в этом матче?", "Кто получил карточку в этом матче?", "Кто лучший бомбардир турнира?"] }));
   }
   const statusText = m.status === "live" ? '<span class="pill live">● LIVE</span>' : STATUS_RU[m.status];
   view.querySelector("#match-header").innerHTML = html`
@@ -1192,7 +1207,14 @@ async function pageTeam(id, tab = "overview") {
     <nav class="tabs" aria-label="Раздел команды">${TEAM_TABS.map(([k, l]) =>
       `<a href="#/team/${id}${k === "overview" ? "" : `/${k}`}" class="${k === tab ? "active" : ""}"${k === tab ? ' aria-current="page"' : ""}>${l}</a>`).join("")}</nav>
     ${body}`;
-  if (tab === "overview") wireTeamManage(team);
+  if (tab === "overview") {
+    wireTeamManage(team);
+    const latest = [...their].sort((x, y) => y.start_date.localeCompare(x.start_date))[0];
+    view.querySelector(".tabs").after(assistantPanel({ teamId: team.id, title: "Спросить о команде", examples: [
+      `Как выступает ${team.name} за всё время?`, `Кто лучший бомбардир ${team.name}?`,
+      ...(latest ? [`Как ${team.name} сыграла в ${latest.name} ${latest.season}?`] : []),
+    ] }));
+  }
   view.querySelector("#analytics-tournament")?.addEventListener("change", (e) => {
     location.hash = `#/team/${id}/analytics${e.target.value ? `?tournament=${e.target.value}` : ""}`;
   });
@@ -1280,6 +1302,9 @@ async function pagePlayer(id) {
         .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`,
       moreLink(`#/players/compare?a=${player.id}`, "Сравнить"))}
     ${card("История матчей", matches.length ? matches.map((m) => matchRow(m, { showDate: true })).join("") : empty("Нет матчей"), `${matches.length}`)}`;
+  view.querySelector(".hero").after(assistantPanel({ playerId: player.id, title: "Спросить об игроке", examples: [
+    `Сколько голов забил ${player.full_name} в этом году?`, `Какая статистика у ${player.full_name} за карьеру?`,
+  ] }));
 }
 
 /** Switch between the Teams, Players and player comparison pages. */
