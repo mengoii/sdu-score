@@ -138,3 +138,38 @@ def test_public_player_data_has_no_student_id(client):
     assert "student_id" not in client.get("/players/1").json()
     assert all("student_id" not in p for p in client.get("/players", params={"team_id": 1}).json())
     assert all("student_id" not in p for p in client.get("/teams/1").json()["players"])
+
+
+def compare(client, *ids):
+    return client.get("/stats/players/compare", params={"ids": list(ids)})
+
+
+def test_compare_shows_the_numbers_of_the_player_pages(client):
+    rows = directory(client)["items"]
+    first, second = rows[0]["player_id"], rows[1]["player_id"]  # the two best scorers
+    r = compare(client, second, first)
+    assert r.status_code == 200, r.text
+    pair = r.json()
+    assert [row["player_id"] for row in pair] == [second, first]  # in the order asked
+    for row in pair:
+        assert {key: value for key, value in row.items() if key != "goals_per_match"} == \
+            next(d for d in rows if d["player_id"] == row["player_id"])
+        stats = client.get(f"/players/{row['player_id']}/stats").json()
+        assert {key: stats[key] for key in STAT_KEYS} == {key: row[key] for key in STAT_KEYS}
+        assert stats["matches_with_events"] == row["matches"] > 0
+        assert row["goals_per_match"] == round(row["goals"] / row["matches"], 2)
+
+
+def test_compare_a_player_without_matches(client):
+    r = client.post("/teams/1/players", json={"first_name": "Zero", "last_name": "Events"}, headers=ADMIN)
+    newcomer = r.json()["id"]
+    pair = compare(client, 1, newcomer).json()
+    assert pair[1]["matches"] == pair[1]["goals"] == 0 and pair[1]["goals_per_match"] is None
+
+
+def test_compare_needs_two_different_existing_players(client):
+    for ids in ((1,), (1, 2, 3), (0, 2), ()):
+        assert compare(client, *ids).status_code == 422, ids
+    same = compare(client, 3, 3)
+    assert same.status_code == 422 and same.json()["error"]["code"] == "business_rule_violation"
+    assert compare(client, 1, 999).status_code == 404

@@ -1,7 +1,10 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Query
+from pydantic import Field
 
 from app.deps import get_store
-from app.schemas.stats import PlayerSort, PlayerStatPage, TeamSummaryRow
+from app.schemas.stats import PlayerCompareRow, PlayerSort, PlayerStatPage, TeamSummaryRow
 from app.schemas.tournament import Season, TopScorerRow
 from app.services import stats as stats_service
 
@@ -35,6 +38,15 @@ def get_player_directory(
     Without filters all players are listed, including those without events."""
     return stats_service.player_directory(store, tournament_id=tournament_id, season=season, team_id=team_id,
                                           search=search, sort=sort, limit=limit, offset=offset)
+
+
+@router.get("/players/compare", response_model=list[PlayerCompareRow], summary="Compare two players")
+def compare_players(
+    ids: list[Annotated[int, Field(gt=0)]] = Query(min_length=2, max_length=2, description="Two player IDs: ?ids=1&ids=2"),
+    store=Depends(get_store),
+):
+    """All-time numbers of two players, counted the same way as in the directory and on the player page."""
+    return stats_service.compare_players(store, ids)
 
 
 @router.get("/teams", response_model=list[TeamSummaryRow], summary="All teams with roster size and results")

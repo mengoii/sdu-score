@@ -533,6 +533,42 @@ td.actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .b-notes { margin: 0; padding: 10px 18px 14px 36px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .b-notes li + li { margin-top: 4px; }
 
+/* ------------------------------------------------------------------ player comparison (compare.js) */
+.compare-slots { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 12px; align-items: start;
+  padding: 16px 18px; border-bottom: 1px solid var(--line); }
+.cmp-vs { align-self: center; font-weight: 800; color: var(--muted); text-transform: uppercase; }
+.cmp-slot { min-width: 0; }
+.cmp-player { display: flex; align-items: center; gap: 12px; min-height: 56px; }
+.cmp-slot[data-side="b"] .cmp-player { flex-direction: row-reverse; text-align: right; }
+.cmp-slot[data-side="b"] .cmp-player .sub-line { justify-content: flex-end; }
+.cmp-player .grow { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.cmp-name { font-weight: 700; font-size: 16px; color: var(--text); overflow-wrap: anywhere; }
+.cmp-player .sub-line { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.cmp-search { display: flex; gap: 8px; }
+.cmp-search .input { flex: 1; min-width: 0; }
+.cmp-results { margin-top: 6px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.cmp-results:empty { display: none; }
+.cmp-results .list-row { padding: 8px 12px; }
+.cmp-results .grow { display: grid; gap: 2px; }
+.compare-table { padding: 8px 18px 14px; }
+.cmp-head { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0 8px; border-bottom: 1px solid var(--line);
+  font-size: 13px; font-weight: 600; }
+.cmp-head > span { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cmp-head > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cmp-row:last-child { border-bottom: 0; }
+.cmp-label { text-align: center; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+.cmp-bars { display: grid; grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1fr) 52px; gap: 6px; align-items: center; }
+.cmp-val { font-size: 17px; font-variant-numeric: tabular-nums; }
+.cmp-val.a { text-align: right; }
+.cmp-bar { display: flex; height: 10px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
+.cmp-bar.a { justify-content: flex-end; }
+.cmp-bar span { display: block; height: 100%; border-radius: 999px; background: var(--muted); opacity: .45; }
+.lead-a .cmp-bar.a span, .lead-b .cmp-bar.b span { background: var(--accent); opacity: 1; }
+.lead-a .cmp-val.a, .lead-b .cmp-val.b { color: var(--accent); }
+.cmp-row.neutral .cmp-bar span { background: var(--muted); }
+:root[data-theme="dark"] .lead-a .cmp-val.a, :root[data-theme="dark"] .lead-b .cmp-val.b { color: var(--gold); }
+
 /* ------------------------------------------------------------------ responsive */
 /* The top bar has six links: on narrower screens "Главная" goes first (the logo links home), then all links move
    into the ≡ menu, which lists every page. */
@@ -564,6 +600,13 @@ td.actions { display: flex; gap: 6px; flex-wrap: wrap; }
   .layout { margin-top: 14px; padding: 0 12px; }
 }
 @media (max-width: 600px) {
+  /* Comparison: the two players one under the other, the bars stay side by side. */
+  .compare-slots { grid-template-columns: minmax(0, 1fr); padding: 14px; gap: 8px; }
+  .cmp-vs { justify-self: center; font-size: 12px; }
+  .cmp-slot[data-side="b"] .cmp-player { flex-direction: row; text-align: left; }
+  .cmp-slot[data-side="b"] .cmp-player .sub-line { justify-content: flex-start; }
+  .compare-table { padding: 6px 14px 12px; }
+  .cmp-bars { grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1fr) 40px; }
   .featured-team, .featured-team:last-child { flex-direction: column; gap: 6px; }
   .hero { padding: 18px; gap: 14px; }
   .hero h1 { font-size: 20px; }

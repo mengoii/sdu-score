@@ -1,4 +1,4 @@
-"""Responses of the statistics endpoints (GET /stats/players, GET /stats/teams)."""
+"""Responses of the statistics endpoints (GET /stats/players, /stats/players/compare, /stats/teams)."""
 
 from typing import Literal
 
@@ -19,6 +19,10 @@ class PlayerStatRow(BaseModel):
     own_goals: int
     yellow_cards: int
     red_cards: int
+
+
+class PlayerCompareRow(PlayerStatRow):
+    goals_per_match: float | None = Field(description="Goals / matches with an event, 2 decimals; null with no matches")
 
 
 class PlayerStatPage(BaseModel):

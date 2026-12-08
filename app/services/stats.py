@@ -2,6 +2,7 @@ from sqlalchemy import and_, distinct, false, func, or_, select, true, union_all
 
 from app.db.models import Match, MatchEvent, Player, Team, Tournament
 from app.enums import EventType, MatchStatus
+from app.errors import BusinessRuleError
 from app.services.players import full_name, get_player
 from app.services.teams import get_team, team_matches
 from app.services.tournaments import get_tournament
@@ -172,6 +173,25 @@ def player_directory(store, *, tournament_id: int | None = None, season: str | N
     total, rows = player_table(store, tournament_id=tournament_id, season=season, team_id=team_id,
                                search=search, sort=sort, limit=limit, offset=offset)
     return {"total": total, "limit": limit, "offset": offset, "items": rows}
+
+
+def compare_players(store, player_ids: list[int]) -> list[dict]:
+    """GET /stats/players/compare: the directory rows of two players, in the order asked, plus goals per match.
+
+    Goals per match = goals / matches with an event (the reports have no line-ups); null without matches.
+    """
+    if len(set(player_ids)) != len(player_ids):
+        raise BusinessRuleError("Choose two different players")
+    for player_id in player_ids:
+        get_player(store, player_id)  # 404 for an unknown player
+    _, rows = player_table(store, player_ids=player_ids)
+    by_id = {row["player_id"]: row for row in rows}
+    result = []
+    for player_id in player_ids:
+        row = by_id[player_id]
+        row["goals_per_match"] = round(row["goals"] / row["matches"], 2) if row["matches"] else None
+        result.append(row)
+    return result
 
 
 def top_scorers(store, tournament_id: int | None = None, limit: int = 10, team_id: int | None = None,

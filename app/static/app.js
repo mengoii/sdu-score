@@ -1228,12 +1228,13 @@ async function pagePlayer(id) {
     ${card("Статистика", `<div class="stat-grid">
       ${[["Голы", stats.goals], ["Ассисты", stats.assists], ["Гол+пас", stats.goals + stats.assists], ["Матчи с событиями", stats.matches_with_events],
         ["Жёлтые", stats.yellow_cards], ["Красные", stats.red_cards], ["Автоголы", stats.own_goals]]
-        .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`)}
+        .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`,
+      moreLink(`#/players/compare?a=${player.id}`, "Сравнить"))}
     ${card("История матчей", matches.length ? matches.map((m) => matchRow(m, { showDate: true })).join("") : empty("Нет матчей"), `${matches.length}`)}`;
 }
 
-/** Switch between the Teams and Players pages. */
-const peopleTabs = (active) => `<nav class="tabs" aria-label="Раздел">${[["#/teams", "Команды"], ["#/players", "Игроки"]]
+/** Switch between the Teams, Players and player comparison pages. */
+const peopleTabs = (active) => `<nav class="tabs" aria-label="Раздел">${[["#/teams", "Команды"], ["#/players", "Игроки"], ["#/players/compare", "Сравнение"]]
   .map(([href, label]) => `<a href="${href}" class="${href === active ? "active" : ""}"${href === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>`;
 
 const winShare = (t) => (t.played ? t.wins / t.played : -1);
@@ -2031,6 +2032,7 @@ const routes = [
   [/^#\/favorites$/, pageFavorites],
   [/^#\/player\/(\d+)$/, pagePlayer],
   [/^#\/players$/, pagePlayers],
+  [/^#\/players\/compare$/, pagePlayersCompare],
   [/^#\/matches$/, pageMatches],
   [/^#\/login$/, pageLogin],
   [/^#\/register$/, pageRegister],
