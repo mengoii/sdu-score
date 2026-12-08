@@ -1,9 +1,9 @@
-from datetime import date
-from typing import Annotated, Self
+from datetime import date, datetime
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.enums import TournamentStatus
+from app.enums import MatchStatus, TournamentStatus
 from app.schemas.common import ORMModel
 
 TournamentName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=100)]
@@ -77,3 +77,50 @@ class TopScorerRow(BaseModel):
     team_name: str
     goals: int
     assists: int
+
+
+class BracketMatch(BaseModel):
+    id: int
+    kickoff: datetime
+    kickoff_time_known: bool
+    status: MatchStatus
+    leg: int | None
+    home_team_id: int
+    away_team_id: int
+    home_score: int
+    away_score: int
+    home_penalties: int | None
+    away_penalties: int | None
+
+
+class BracketTeam(BaseModel):
+    id: int
+    name: str
+    score: int | None = Field(description="Goals in the finished matches of the tie (aggregate); null if none")
+    penalties: int | None = Field(description="Penalty shoot-out of the last finished match, if there was one")
+    winner: bool
+
+
+class BracketTie(BaseModel):
+    teams: list[BracketTeam]
+    matches: list[BracketMatch]
+    status: Literal["scheduled", "live", "in_progress", "finished", "cancelled", "not_recorded"]
+    winner_team_id: int | None = Field(description="Null when the records do not show who went through")
+    decided_by: Literal["next_round", "third_place", "score", "aggregate", "penalties"] | None
+    record_incomplete: bool = Field(description="The recorded score disagrees with the team that went through")
+    feeds: int | None = Field(description="Index of the tie in the next round that the winner plays")
+
+
+class BracketRound(BaseModel):
+    stage: str
+    name: str
+    expected_ties: int
+    recorded: bool = Field(description="False when no match of this round is in the records")
+    ties: list[BracketTie]
+
+
+class Bracket(BaseModel):
+    tournament_id: int
+    rounds: list[BracketRound] = Field(description="Knockout rounds, first to final; empty without a knockout stage")
+    third_place: BracketTie | None
+    notes: list[str]

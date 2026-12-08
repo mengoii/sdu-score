@@ -521,9 +521,7 @@ async function pageHome() {
   ]);
   const champions = [];
   for (const t of tournaments) {
-    let champ = null;
-    const final = finals.filter((m) => m.tournament_id === t.id).pop();
-    if (final) { const w = winner(final); if (w && w !== "draw") champ = w === "home" ? [final.home_team_id, final.home_team_name] : [final.away_team_id, final.away_team_name]; }
+    let champ = finalWinner(finals.filter((m) => m.tournament_id === t.id));
     const li = leagues.indexOf(t);
     if (!champ && li >= 0 && leagueTables[li][0]) champ = [leagueTables[li][0].team_id, leagueTables[li][0].team_name];
     if (champ) champions.push({ t, champ });
@@ -790,10 +788,21 @@ function wireTournamentAdmin(t) {
 }
 
 /** The champion: winner of the last final, otherwise the top of a league table (null if neither is known). */
-async function tournamentChampion(t, matches) {
-  const final = matches.filter((m) => m.stage === "Final").pop();
+/** [team id, name] of the winner of the tournament's final, or null. Only when exactly one final pair is
+ *  recorded: some leagues label their last matchday "Final", and those matches don't name a champion. */
+function finalWinner(matches) {
+  const finals = matches.filter((m) => m.stage === "Final");
+  if (new Set(finals.map((m) => [m.home_team_id, m.away_team_id].sort().join("-"))).size !== 1) return null;
+  const final = finals.filter((m) => m.status === "finished").pop();
   const w = final ? winner(final) : null;
-  if (w && w !== "draw") return w === "home" ? [final.home_team_id, final.home_team_name] : [final.away_team_id, final.away_team_name];
+  if (!w || w === "draw") return null;
+  return w === "home" ? [final.home_team_id, final.home_team_name] : [final.away_team_id, final.away_team_name];
+}
+async function tournamentChampion(t, matches) {
+  const fromFinal = finalWinner(matches);
+  if (fromFinal) return fromFinal;
+  // A cup whose final is not recorded (yet) has no champion: its group-stage leader is not the winner.
+  if (t.stages.some((s) => ["Round of 16", "Quarter-final", "Semi-final", "Final"].includes(s))) return null;
   if (!t.stages.some((s) => s.startsWith("Tour"))) return null;
   const table = await api(`/tournaments/${t.id}/standings?stage_prefix=Tour`).catch(() => []);
   return table[0] ? [table[0].team_id, table[0].team_name] : null;
@@ -816,6 +825,7 @@ async function tournamentOverview(t, matches) {
   const numbers = [["Команд", t.team_count], ["Матчей", t.match_count], ["Сыграно", t.finished_match_count],
     ["Голов", goals], ["Голов за матч", finished.length ? (goals / finished.length).toFixed(1) : "—"]];
   const championTitle = t.status === "finished" ? "Чемпион" : "Лидер";
+  const bracketLink = hasBracket(t) ? moreLink(`#/tournament/${t.id}/bracket`, "Сетка") : "";
   return html`<div class="grid-2">
     <div>
       ${card("О турнире", `<div class="stat-grid fit">${numbers.map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>
@@ -827,7 +837,8 @@ async function tournamentOverview(t, matches) {
     </div>
     <div>
       ${champion ? card(championTitle, html`<div class="champ"><span class="icon" aria-hidden="true">🏆</span>
-          <div class="grow">${teamLink(champion[0], champion[1])}</div></div>`) : ""}
+          <div class="grow">${teamLink(champion[0], champion[1])}</div></div>`, bracketLink)
+        : t.status === "finished" && hasBracket(t) ? card("Чемпион", empty("Финал не записан в протоколах"), bracketLink) : ""}
       ${card("Лучшие бомбардиры", scorersList(scorers), moreLink(`#/tournament/${t.id}/scorers`, "Все бомбардиры"))}
     </div>
   </div>`;
@@ -836,11 +847,15 @@ async function tournamentOverview(t, matches) {
 async function pageTournament(id, tab = "overview") {
   const [t, matches] = await Promise.all([api(`/tournaments/${id}`), api(`/tournaments/${id}/matches`)]);
   const tabs = [["overview", "Обзор"], ["matches", "Матчи"], ["table", "Таблица"], ["scorers", "Бомбардиры"]];
+  if (hasBracket(t)) tabs.splice(2, 0, ["bracket", "Сетка"]);
+  else if (tab === "bracket") tab = "overview";
   if (isAdmin()) tabs.push(["manage", "Управление"]);
   else if (tab === "manage") tab = "overview";
   let body = "";
   if (tab === "overview") {
     body = await tournamentOverview(t, matches);
+  } else if (tab === "bracket") {
+    body = await bracketTab(t);
   } else if (tab === "manage") {
     const [enrolled, allTeams] = await Promise.all([api(`/tournaments/${id}/teams`), cached("/teams")]);
     body = tournamentAdmin(t, enrolled, allTeams);
@@ -2009,7 +2024,7 @@ results.addEventListener("click", () => { results.hidden = true; search.value = 
 const routes = [
   [/^#?\/?$/, pageHome],
   [/^#\/tournaments$/, pageTournaments],
-  [/^#\/tournament\/(\d+)(?:\/(overview|matches|table|scorers|manage))?/, pageTournament],
+  [/^#\/tournament\/(\d+)(?:\/(overview|matches|bracket|table|scorers|manage))?/, pageTournament],
   [/^#\/match\/(\d+)$/, pageMatch],
   [/^#\/team\/(\d+)(?:\/(overview|players|matches))?$/, pageTeam],
   [/^#\/teams$/, pageTeams],

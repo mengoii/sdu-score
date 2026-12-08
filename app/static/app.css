@@ -493,6 +493,46 @@ td.actions { display: flex; gap: 6px; flex-wrap: wrap; }
   text-align: left; cursor: pointer; }
 .list-row.as-link:last-child { border-bottom: 0; }
 
+/* ------------------------------------------------------------------ knockout bracket (bracket.js) */
+/* Rounds are columns. Each column splits its height equally between its ties, so a tie sits exactly between
+   the two ties that feed it; the lines are borders of pseudo-elements in the 28px gap between columns. */
+.bracket { display: flex; gap: 28px; overflow-x: auto; padding: 16px 18px; }
+.b-round { flex: 1 0 210px; max-width: 280px; display: flex; flex-direction: column; }
+.b-round h3, .b-third h3 { margin: 0 0 6px; font-size: 12px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--muted); text-align: center; }
+.b-slots { flex: 1; display: flex; flex-direction: column; }
+.b-group { flex: 1; display: flex; flex-direction: column; position: relative; }
+.b-cell { flex: 1; display: flex; align-items: center; position: relative; padding: 6px 0; }
+.b-group.pair::after { content: ""; position: absolute; right: -14px; top: 25%; bottom: 25%; width: 14px;
+  border: 2px solid var(--line); border-left: 0; border-radius: 0 8px 8px 0; }
+.b-group.linked::after { content: ""; position: absolute; right: -14px; top: 50%; width: 14px; border-top: 2px solid var(--line); }
+.b-cell.fed::before { content: ""; position: absolute; left: -14px; top: 50%; width: 14px; border-top: 2px solid var(--line); }
+.b-tie { position: relative; width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+  box-shadow: var(--shadow); overflow: hidden; }
+.b-tie.missing { border-style: dashed; box-shadow: none; background: var(--stripe); }
+.b-team { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; font-size: 14px; }
+.b-team + .b-team { border-top: 1px solid var(--line); }
+.b-team .team-cell { min-width: 0; color: var(--text); font-weight: 500; }
+.b-team .team-cell span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-team b { flex: none; font-variant-numeric: tabular-nums; }
+.b-team b small { font-weight: 500; color: var(--muted); }
+.b-team.win .team-cell, .b-team.win b { font-weight: 700; }
+.b-team.lose .team-cell, .b-team.lose b { color: var(--muted); }
+.b-foot { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 5px 10px; background: var(--stripe);
+  border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.b-tie.missing .b-foot { border-top: 0; justify-content: center; }
+.b-foot a { color: var(--link); font-weight: 600; }
+.b-foot a:hover { color: var(--link-hover); }
+.b-flag { padding: 0 7px; border-radius: 999px; background: var(--gold-bg); color: var(--gold-text); font-weight: 600; }
+.b-champion { display: flex; align-items: center; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line);
+  font-weight: 600; }
+.b-champion .team-cell { display: inline-flex; }
+.b-third { padding: 14px 18px; border-top: 1px solid var(--line); }
+.b-third .b-tie { max-width: 280px; }
+.b-third h3 { text-align: left; }
+.b-notes { margin: 0; padding: 10px 18px 14px 36px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.b-notes li + li { margin-top: 4px; }
+
 /* ------------------------------------------------------------------ responsive */
 /* The top bar has six links: on narrower screens "Главная" goes first (the logo links home), then all links move
    into the ≡ menu, which lists every page. */
@@ -510,6 +550,14 @@ td.actions { display: flex; gap: 6px; flex-wrap: wrap; }
   .scoreboard .big { font-size: 38px; }
 }
 @media (max-width: 720px) {
+  /* The bracket becomes a list of rounds, one under the other, without the connecting lines. */
+  .bracket { flex-direction: column; gap: 16px; padding: 14px; }
+  .b-round { max-width: none; flex: none; }
+  .b-round h3 { text-align: left; }
+  .b-cell { padding: 4px 0; }
+  .b-group.pair::after, .b-group.linked::after, .b-cell.fed::before { display: none; }
+  .b-third { padding: 14px; }
+  .b-third .b-tie { max-width: none; }
   .topbar { min-height: 56px; }
   .brand img { height: 34px; }
   .account-nav .btn { padding: 6px 10px; min-height: 36px; }

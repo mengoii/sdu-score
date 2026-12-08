@@ -5,6 +5,7 @@ from app.enums import MatchStatus, TournamentStatus
 from app.schemas.match import MatchCreate, MatchRead
 from app.schemas.team import TeamRead
 from app.schemas.tournament import (
+    Bracket,
     EnrollmentCreate,
     StandingRow,
     TopScorerRow,
@@ -13,6 +14,7 @@ from app.schemas.tournament import (
     TournamentRead,
     TournamentUpdate,
 )
+from app.services import bracket as bracket_service
 from app.services import matches as match_service
 from app.services import stats as stats_service
 from app.services import tournaments as service
@@ -118,6 +120,12 @@ def get_standings(
     store=Depends(get_store),
 ):
     return stats_service.standings(store, tournament_id, group, stage, stage_prefix)
+
+
+@router.get("/{tournament_id}/bracket", response_model=Bracket, summary="Knockout bracket")
+def get_bracket(tournament_id: int = TournamentId, store=Depends(get_store)):
+    """Knockout rounds built from the recorded matches. Winners come from the records only (see app/services/bracket.py)."""
+    return bracket_service.build_bracket(store, tournament_id)
 
 
 @router.get("/{tournament_id}/top-scorers", response_model=list[TopScorerRow])
