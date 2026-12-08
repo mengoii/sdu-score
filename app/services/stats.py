@@ -278,6 +278,66 @@ def team_stats(store, team_id: int, tournament_id: int | None = None) -> dict:
     }
 
 
+def _leaders(rows: list[dict], key, limit: int = 5) -> list[dict]:
+    """Players with a non-zero value, highest first. Ties: more goals, more assists, then the order of
+    player_table (name, sorted by the database). sort() is stable, so that order is kept."""
+    value = key if callable(key) else (lambda row: row[key])
+    chosen = [row for row in rows if value(row) > 0]
+    chosen.sort(key=lambda row: (-value(row), -row["goals"], -row["assists"]))
+    return chosen[:limit]
+
+
+def team_analytics(store, team_id: int, tournament_id: int | None = None) -> dict:
+    """GET /teams/{id}/analytics: team_stats() plus rates, recent form, results by tournament and player leaders.
+
+    Results use the official score of finished matches, like team_stats() (a draw won on penalties is a draw);
+    player numbers are what the players did for this team (player_table with team_id). Rates are null
+    without finished matches.
+    """
+    stats = team_stats(store, team_id, tournament_id)  # 404 for an unknown team or tournament
+    finished = team_matches(store, team_id, status=MatchStatus.FINISHED, tournament_id=tournament_id)
+    played = stats["played"]
+
+    def side(m):
+        home = m.home_team_id == team_id
+        scored, conceded = (m.home_score, m.away_score) if home else (m.away_score, m.home_score)
+        return home, scored, conceded
+
+    last_matches = []
+    for m in finished[-10:]:
+        home, scored, conceded = side(m)
+        last_matches.append({
+            "match_id": m.id, "kickoff": m.kickoff, "kickoff_time_known": m.kickoff_time_known,
+            "tournament_id": m.tournament_id, "home": home,
+            "opponent_id": m.away_team_id if home else m.home_team_id,
+            "opponent_name": m.away_team_name if home else m.home_team_name,
+            "scored": scored, "conceded": conceded,
+            "result": "W" if scored > conceded else "D" if scored == conceded else "L",
+        })
+
+    per_tournament: dict[int, dict] = {}
+    for m in finished:
+        _, scored, conceded = side(m)
+        _apply_result(per_tournament.setdefault(m.tournament_id, _empty_row()), scored, conceded)
+    tournaments = sorted((store.tournaments.get(i) for i in per_tournament), key=lambda t: (t.start_date, t.id))
+    by_tournament = [{"tournament_id": t.id, "tournament_name": t.name, "season": t.season, **per_tournament[t.id]}
+                     for t in tournaments]
+
+    _, players = player_table(store, team_id=team_id, tournament_id=tournament_id)
+    return {
+        **stats,
+        "win_rate": round(stats["wins"] / played * 100, 1) if played else None,
+        "goals_for_per_match": round(stats["goals_for"] / played, 2) if played else None,
+        "goals_against_per_match": round(stats["goals_against"] / played, 2) if played else None,
+        "last_matches": last_matches,
+        "by_tournament": by_tournament,
+        "top_scorers": _leaders(players, "goals"),
+        "top_assists": _leaders(players, "assists"),
+        "most_matches": _leaders(players, "matches"),
+        "most_cards": _leaders(players, lambda row: row["yellow_cards"] + row["red_cards"]),
+    }
+
+
 def player_stats(store, player_id: int, tournament_id: int | None = None) -> dict:
     player = get_player(store, player_id)
     if tournament_id:

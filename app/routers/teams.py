@@ -4,7 +4,7 @@ from app.deps import AdminUser, CurrentUser, get_store
 from app.enums import MatchStatus, Position
 from app.schemas.match import MatchRead
 from app.schemas.player import PlayerCreate, PlayerRead
-from app.schemas.team import TeamCreate, TeamDetail, TeamRead, TeamStats, TeamUpdate
+from app.schemas.team import TeamAnalytics, TeamCreate, TeamDetail, TeamRead, TeamStats, TeamUpdate
 from app.schemas.tournament import TopScorerRow
 from app.services import players as player_service
 from app.services import stats as stats_service
@@ -83,3 +83,10 @@ def get_team_top_scorers(
 @router.get("/{team_id}/stats", response_model=TeamStats)
 def get_team_stats(team_id: int = TeamId, tournament_id: int | None = Query(None, gt=0), store=Depends(get_store)):
     return stats_service.team_stats(store, team_id, tournament_id)
+
+
+@router.get("/{team_id}/analytics", response_model=TeamAnalytics, summary="Team analytics (all time or one tournament)")
+def get_team_analytics(team_id: int = TeamId, tournament_id: int | None = Query(None, gt=0), store=Depends(get_store)):
+    """The numbers of /teams/{id}/stats plus win rate, goals per match, the last 10 results, results by
+    tournament and the team's leading players (what they did for this team)."""
+    return stats_service.team_analytics(store, team_id, tournament_id)

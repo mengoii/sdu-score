@@ -374,7 +374,9 @@ function matchRow(m, { showDate = false } = {}) {
   const cls = (side) => (w === side ? "win" : w && w !== "draw" ? "lose" : "");
   const pens = m.home_penalties != null ? `<div class="pens">пен. ${m.home_penalties}:${m.away_penalties}</div>` : "";
   const score = m.status === "scheduled" ? ["–", "–"] : [m.home_score, m.away_score];
-  const meta = showDate ? fmtShort(m.kickoff) : (m.status === "finished" ? "FT" : STATUS_RU[m.status]);
+  // A scheduled match shows its kick-off time when it is known; otherwise its status.
+  const meta = showDate ? fmtShort(m.kickoff)
+    : m.status === "finished" ? "FT" : (m.status === "scheduled" && kickoffTime(m)) || STATUS_RU[m.status];
   return html`<div class="match-entry">${favoriteButton(m)}<a class="match-row" href="#/match/${m.id}">
     <div class="meta">${esc(meta)}<br>${m.status === "live" ? '<span class="pill live">LIVE</span>' : ""}</div>
     <div class="teams-col">
@@ -1152,7 +1154,7 @@ function wireMatchAdmin(m) {
   });
 }
 
-const TEAM_TABS = [["overview", "Обзор"], ["players", "Игроки"], ["matches", "Матчи"]];
+const TEAM_TABS = [["overview", "Обзор"], ["players", "Игроки"], ["matches", "Матчи"], ["analytics", "Аналитика"]];
 
 async function pageTeam(id, tab = "overview") {
   const [team, matches, tournaments] = await Promise.all([api(`/teams/${id}`), api(`/teams/${id}/matches`), cached("/tournaments")]);
@@ -1161,6 +1163,7 @@ async function pageTeam(id, tab = "overview") {
   let body;
   if (tab === "players") body = await teamPlayersTab(team);
   else if (tab === "matches") body = teamMatchesTab(matches);
+  else if (tab === "analytics") body = await teamAnalyticsTab(team, their);
   else {
     tab = "overview";
     const [stats, scorers, users] = await Promise.all([
@@ -1190,6 +1193,9 @@ async function pageTeam(id, tab = "overview") {
       `<a href="#/team/${id}${k === "overview" ? "" : `/${k}`}" class="${k === tab ? "active" : ""}"${k === tab ? ' aria-current="page"' : ""}>${l}</a>`).join("")}</nav>
     ${body}`;
   if (tab === "overview") wireTeamManage(team);
+  view.querySelector("#analytics-tournament")?.addEventListener("change", (e) => {
+    location.hash = `#/team/${id}/analytics${e.target.value ? `?tournament=${e.target.value}` : ""}`;
+  });
 }
 
 /** "Игроки": the current roster and what every player did for this team (GET /stats/players?team_id=). */
@@ -1205,6 +1211,49 @@ async function teamPlayersTab(team) {
   return `<div class="grid-2"><div>${card("Статистика игроков за команду", page.items.length
     ? playerStatsTable(page.items, { showTeam: false }) + more + PLAYER_STATS_LEGEND : empty("Игроков пока нет"), `${page.total}`)}</div>
     <div>${roster}</div></div>`;
+}
+
+/** "Аналитика" (GET /teams/{id}/analytics): rates, the last results, results by tournament and the leading
+ *  players, for all time or for one tournament (?tournament=ID in the address). Charts come from charts.js. */
+async function teamAnalyticsTab(team, their) {
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const chosen = their.find((t) => String(t.id) === params.get("tournament"));
+  const a = await api(`/teams/${team.id}/analytics${chosen ? `?tournament_id=${chosen.id}` : ""}`);
+  const options = [...their].sort((x, y) => y.start_date.localeCompare(x.start_date)).map((t) =>
+    `<option value="${t.id}"${t === chosen ? " selected" : ""}>${esc(t.name)} ${esc(t.season)}</option>`).join("");
+  const filter = `<div class="filters"><select id="analytics-tournament" class="select" aria-label="Турнир">
+    <option value="">Все турниры</option>${options}</select></div>`;
+  const title = chosen ? `Итоги · ${esc(chosen.name)} ${esc(chosen.season)}` : "Итоги за всё время";
+  if (!a.played) return card(title, filter + empty("Сыгранных матчей нет"));
+
+  const numbers = [["Матчей", a.played], ["Побед", `${fmtDecimal(a.win_rate, 1)}%`], ["Забито за матч", fmtDecimal(a.goals_for_per_match, 2)],
+    ["Пропущено за матч", fmtDecimal(a.goals_against_per_match, 2)], ["Сухих матчей", a.clean_sheets]];
+  const summary = card(title, html`${filter}
+    <div class="stat-grid fit">${numbers.map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("")}</div>
+    <div class="pad">${resultSplit(a.wins, a.draws, a.losses)}</div>
+    <div class="legend">Результаты — по официальному счёту завершённых матчей: ничья с серией пенальти считается ничьей.
+      Цифры игроков — только за эту команду; матчи игрока — те, где у него есть гол, пас или карточка.</div>`);
+  const form = card("Последние матчи", `<div class="pad">${formChips(a.last_matches)}</div>
+    <div class="legend">Слева — раньше, справа — последний матч. Нажмите на букву, чтобы открыть матч.</div>`, `${a.last_matches.length}`);
+  const byTournament = a.by_tournament.length > 1 ? card("По турнирам", html`<div class="table-wrap"><table class="by-tournament">
+      <thead><tr><th class="l">Турнир</th><th title="Матчи">И</th><th title="Победы">В</th><th title="Ничьи">Н</th>
+        <th title="Поражения">П</th><th title="Забито : пропущено">Голы</th><th class="l">Победы, %</th></tr></thead>
+      <tbody>${[...a.by_tournament].reverse().map((t) => html`<tr>
+        <td class="l"><a href="#/team/${team.id}/analytics?tournament=${t.tournament_id}">${esc(t.tournament_name)} ${esc(t.season)}</a></td>
+        <td>${t.played}</td><td>${t.wins}</td><td>${t.draws}</td><td>${t.losses}</td><td>${t.goals_for}:${t.goals_against}</td>
+        <td class="l">${percentBar(t.played ? (t.wins / t.played) * 100 : null)}</td></tr>`).join("")}</tbody></table></div>`,
+    `${a.by_tournament.length}`) : "";
+  const leaders = (titleText, list, key) => card(titleText, a[list].length ? rankBars(a[list], key) : empty("Нет данных"));
+  const cards = card("Карточки", a.most_cards.length ? a.most_cards.map((p) => html`<a class="list-row" href="#/player/${p.player_id}">
+      <span class="grow">${esc(p.player_name)}</span>
+      <span title="Жёлтые карточки"><span class="card-y"></span> ${p.yellow_cards}</span>
+      <span title="Красные карточки"><span class="card-r"></span> ${p.red_cards}</span></a>`).join("") : empty("Карточек нет"),
+    `${a.yellow_cards} ЖК · ${a.red_cards} КК`);
+  return html`${summary}${byTournament}
+    <div class="grid-2">
+      <div>${form}${leaders("Бомбардиры", "top_scorers", "goals")}${cards}</div>
+      <div>${leaders("Ассистенты", "top_assists", "assists")}${leaders("Больше всего матчей", "most_matches", "matches")}</div>
+    </div>`;
 }
 
 /** "Матчи": upcoming fixtures first, then every played match (newest first). */
@@ -1371,27 +1420,35 @@ async function pagePlayers() {
 const MATCH_FILTERS = [["", "Все"], ["finished", "Завершённые"], ["live", "Live"], ["scheduled", "Запланированные"], ["cancelled", "Отменённые"]];
 
 async function pageMatches() {
-  const tournaments = await cached("/tournaments");
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
-  const status = params.get("status") || "";
-  const tid = params.get("tournament") || "";
+  const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
+  const values = { status: params.get("status") || "", tournament: params.get("tournament") || "",
+    team: params.get("team") || "", from: isDate(params.get("from")) ? params.get("from") : "",
+    to: isDate(params.get("to")) ? params.get("to") : "" };
+  const { status } = values;
   const go = (changes) => {  // filters live in the address, so the back button and links keep them
     const next = new URLSearchParams();
-    for (const [key, value] of Object.entries({ status, tournament: tid, ...changes })) if (value) next.set(key, value);
+    for (const [key, value] of Object.entries({ ...values, ...changes })) if (value) next.set(key, value);
     location.hash = "#/matches" + (next.toString() ? `?${next}` : "");
   };
-  view.innerHTML = card("Все матчи", html`
+  const selects = await matchFilterSelects(values);  // tournament and team (calendar.js)
+  const filtered = Object.values(values).some(Boolean);
+  view.innerHTML = matchesTabs("#/matches") + card("Все матчи", html`
     <div class="filters">
       <div class="chips" role="group" aria-label="Статус матча">${MATCH_FILTERS.map(([value, label]) =>
         `<button type="button" data-mstatus="${value}" class="${value === status ? "active" : ""}" aria-pressed="${value === status}">${label}</button>`).join("")}</div>
-      <select id="match-tournament" class="select" aria-label="Турнир"><option value="">Все турниры</option>
-        ${tournaments.map((t) => `<option value="${t.id}" ${String(t.id) === tid ? "selected" : ""}>${esc(t.name)} ${esc(t.season)}</option>`).join("")}</select>
+      ${selects}
+      <span class="date-range"><label for="mf-from">С</label><input id="mf-from" class="input date" type="date" value="${values.from}"
+          max="${values.to}"><label for="mf-to">по</label><input id="mf-to" class="input date" type="date" value="${values.to}" min="${values.from}"></span>
+      ${filtered ? '<a class="btn small ghost" href="#/matches">Сбросить</a>' : ""}
     </div>
     <div id="all-matches">${skeletonRows(8)}</div>
     <div class="alert error alert-box" role="alert" hidden></div>
     <button class="recent-more" type="button" hidden>Показать ещё</button>`);
   view.querySelectorAll("[data-mstatus]").forEach((b) => b.onclick = () => go({ status: b.dataset.mstatus }));
-  view.querySelector("#match-tournament").onchange = (e) => go({ tournament: e.target.value });
+  wireMatchFilters(go);
+  view.querySelector("#mf-from").onchange = (e) => go({ from: e.target.value });
+  view.querySelector("#mf-to").onchange = (e) => go({ to: e.target.value });
   const list = view.querySelector("#all-matches");
   const errorBox = view.querySelector(".alert");
   const more = view.querySelector(".recent-more");
@@ -1402,8 +1459,9 @@ async function pageMatches() {
     errorBox.hidden = true;
     try {
       const query = new URLSearchParams({ newest_first: "true", limit: String(pageSize + 1), offset: String(shown.length) });
-      if (status) query.set("status", status);
-      if (tid) query.set("tournament_id", tid);
+      for (const [key, value] of matchApiFilters(values)) query.set(key, value);
+      if (values.from) query.set("date_from", `${values.from}T00:00:00`);  // both days are included
+      if (values.to) query.set("date_to", `${values.to}T23:59:59.999999`);
       const next = await api(`/matches?${query}`);
       shown = shown.concat(next.slice(0, pageSize));
       list.innerHTML = matchesByDay(shown);
@@ -2027,13 +2085,15 @@ const routes = [
   [/^#\/tournaments$/, pageTournaments],
   [/^#\/tournament\/(\d+)(?:\/(overview|matches|bracket|table|scorers|manage))?/, pageTournament],
   [/^#\/match\/(\d+)$/, pageMatch],
-  [/^#\/team\/(\d+)(?:\/(overview|players|matches))?$/, pageTeam],
+  [/^#\/team\/(\d+)(?:\/(overview|players|matches|analytics))?$/, pageTeam],
   [/^#\/teams$/, pageTeams],
   [/^#\/favorites$/, pageFavorites],
   [/^#\/player\/(\d+)$/, pagePlayer],
   [/^#\/players$/, pagePlayers],
   [/^#\/players\/compare$/, pagePlayersCompare],
   [/^#\/matches$/, pageMatches],
+  [/^#\/matches\/upcoming$/, pageUpcoming],
+  [/^#\/matches\/calendar$/, pageCalendar],
   [/^#\/login$/, pageLogin],
   [/^#\/register$/, pageRegister],
   [/^#\/account$/, pageAccount],
