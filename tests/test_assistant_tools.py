@@ -1,6 +1,6 @@
 """The assistant's tools for teams, tournaments, scorer rankings and player comparison.
 
-Gemini is never called: `assistant._generate` is replaced by a fake that asks for tools (mode "ANY") and then
+Gemini is never called: `assistant._generate` is replaced by a fake that asks for tools (mode "AUTO") and then
 records what the tools returned (mode "NONE"). The tool results must be the numbers the site pages show.
 The seed: tournament 1 "SDU Autumn Cup 2026/2027" (ongoing, no stages), 4 teams, 4 finished matches.
 """
@@ -22,7 +22,7 @@ def fake_gemini(monkeypatch, calls, seen=None):
     results = {}
 
     def generate(_, contents, mode, tools):
-        if mode == "ANY":
+        if mode == "AUTO":
             if seen is not None:
                 seen.append(contents[0]["parts"][0]["text"])
             assert {"player_records", "top_scorers", "team_records", "tournament_summary", "compare_players"} \
@@ -195,7 +195,7 @@ def test_gemini_errors_are_logged_without_key_or_question(client, monkeypatch, c
     replies[:] = [httpx.Response(400, json={"error": {"message": "Invalid schema; key secret-key-123"}})]
     with caplog.at_level("WARNING", logger="app.services.assistant"):
         assert client.post("/assistant/ask", json=question).status_code == 502
-    assert "Gemini error 400 (mode ANY, 5 tools)" in caplog.text and "Invalid schema" in caplog.text
+    assert "Gemini error 400 (mode AUTO, 5 tools)" in caplog.text and "Invalid schema" in caplog.text
     assert "secret-key-123" not in caplog.text and "Секретный" not in caplog.text
 
     caplog.clear()
@@ -209,3 +209,17 @@ def test_gemini_errors_are_logged_without_key_or_question(client, monkeypatch, c
     with caplog.at_level("WARNING", logger="app.services.assistant"):
         assert client.post("/assistant/ask", json=question).status_code == 502
     assert "finishReason=MALFORMED_FUNCTION_CALL" in caplog.text and "Секретный" not in caplog.text
+
+    caplog.clear()
+    replies[:] = [
+        httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [
+            {"functionCall": {"name": "tournament_summary", "args": {"tournament_id": 1}}}]}}],
+            "usageMetadata": {"promptTokenCount": 900, "candidatesTokenCount": 12}}),
+        httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [
+            {"text": "Ответ по базе."}]}}]}),
+    ]
+    with caplog.at_level("INFO", logger="app.services.assistant"):
+        assert client.post("/assistant/ask", json=question).json()["answer"] == "Ответ по базе."
+    assert "Gemini AUTO:" in caplog.text and "calls=tournament_summary" in caplog.text
+    assert "tokens prompt=900 output=12" in caplog.text and "Gemini NONE:" in caplog.text
+    assert "Секретный" not in caplog.text and "Ответ по базе" not in caplog.text

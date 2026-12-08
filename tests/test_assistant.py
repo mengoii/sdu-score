@@ -50,7 +50,7 @@ def test_match_agent_uses_selected_match_and_tournament(client, monkeypatch):
         assert request.headers["x-goog-api-key"] == "test-key"
         requests.append(body)
         if len(requests) == 1:
-            assert body["toolConfig"]["functionCallingConfig"]["mode"] == "ANY"
+            assert body["toolConfig"]["functionCallingConfig"]["mode"] == "AUTO"
             content = selection
         else:
             assert body["contents"][-2] == selection
@@ -105,7 +105,7 @@ def test_player_answers_across_fixtures_and_years(client, monkeypatch, session_f
         db.commit()
 
     def generate(_, contents, mode, tools):
-        if mode == "ANY":
+        if mode == "AUTO":
             assert "player_records" in [tool["name"] for tool in tools]
             if "did he" in contents[0]["parts"][0]["text"]:
                 assert "Previous player (for follow-up pronouns only): Almat Abdimanap" in contents[0]["parts"][0]["text"]

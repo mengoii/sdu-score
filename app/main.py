@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -26,6 +27,11 @@ teams and rosters, fixtures, live goals and cards, league tables and top scorers
 | `user` | manage **only the team an admin assigned to them**: edit it, its roster, enroll/withdraw it |
 | `admin` (organiser) | everything: faculties, tournaments, fixtures, live results, create/delete teams and assign their manager, user accounts |
 """
+
+# The server log (Render → Logs) shows warnings of every library and the INFO lines of this app's own modules,
+# such as one line per Gemini call, next to uvicorn's request lines.
+logging.basicConfig(level=logging.WARNING, format="%(levelname)s:     %(name)s - %(message)s")
+logging.getLogger("app").setLevel(logging.INFO)
 
 app = FastAPI(title=settings.app_name, version="1.1.0", description=DESCRIPTION)
 register_exception_handlers(app)

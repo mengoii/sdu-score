@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from datetime import datetime
-from time import sleep
+from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -370,6 +370,7 @@ def _log_gemini_error(response, mode, tools):
 
 
 def _generate(client, contents, mode, tools):
+    started = monotonic()
     try:
         payload = {
             "systemInstruction": {"parts": [{"text": INSTRUCTIONS}]},
@@ -400,9 +401,16 @@ def _generate(client, contents, mode, tools):
             logger.warning("Gemini reply without parts (mode %s): finishReason=%s blockReason=%s", mode,
                            candidate.get("finishReason"), (data.get("promptFeedback") or {}).get("blockReason"))
             raise ValueError("Missing response parts")
+        # One line per call for the server log: time, reason, tool names and token counts (no question, no answer).
+        usage = data.get("usageMetadata") or {}
+        calls = [p["functionCall"].get("name") for p in content["parts"] if isinstance(p.get("functionCall"), dict)]
+        logger.info("Gemini %s: %.1f s, finishReason=%s, calls=%s, tokens prompt=%s output=%s thoughts=%s",
+                    mode, monotonic() - started, candidate.get("finishReason"), ",".join(calls) or "-",
+                    usage.get("promptTokenCount"), usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount"))
         return content
     except (httpx.HTTPError, LookupError, ValueError, AttributeError, TypeError) as exc:
-        logger.warning("Gemini reply not usable (mode %s): %s", mode, type(exc).__name__)
+        logger.warning("Gemini reply not usable (mode %s, %.1f s): %s", mode, monotonic() - started,
+                       type(exc).__name__)
         raise HTTPException(502, "Помощник не смог ответить. Попробуйте позже.") from exc
 
 
@@ -492,7 +500,9 @@ def answer_question(store, match_id: int | None, question: str, previous_player_
     contents = [{"role": "user", "parts": [{"text": f"{context}\nQuestion: {question}"}]}]
     sources = []
     with _ai_client() as client:
-        selection = _generate(client, contents, "ANY", tools)
+        # AUTO lets Gemini pick the tools and end its turn by itself. With "ANY" (a tool call is forced) and the
+        # tools that have only optional parameters, Gemini did not finish within the timeout on the live site.
+        selection = _generate(client, contents, "AUTO", tools)
         results = []
         for part in selection["parts"]:
             call = part.get("functionCall")
