@@ -180,3 +180,32 @@ def test_bad_page_ids_and_provider_errors(client, monkeypatch):
     monkeypatch.setattr(settings, "gemini_api_key", SecretStr("test-key"))
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda self, req: httpx.Response(429))
     assert client.post("/assistant/ask", json={**question, "tournament_id": 1}).status_code == 429
+
+
+def test_gemini_errors_are_logged_without_key_or_question(client, monkeypatch, caplog):
+    """Render's log gets Gemini's own error text (to find the cause), never the API key or the question."""
+    import httpx
+
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr("secret-key-123"))
+    monkeypatch.setattr(assistant, "sleep", lambda seconds: None)
+    replies = []
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda self, req: replies.pop(0))
+    question = {"question": "Секретный вопрос про Turan", "tournament_id": 1}
+
+    replies[:] = [httpx.Response(400, json={"error": {"message": "Invalid schema; key secret-key-123"}})]
+    with caplog.at_level("WARNING", logger="app.services.assistant"):
+        assert client.post("/assistant/ask", json=question).status_code == 502
+    assert "Gemini error 400 (mode ANY, 5 tools)" in caplog.text and "Invalid schema" in caplog.text
+    assert "secret-key-123" not in caplog.text and "Секретный" not in caplog.text
+
+    caplog.clear()
+    replies[:] = [httpx.Response(503, text="overloaded"), httpx.Response(503, text="still overloaded")]
+    with caplog.at_level("WARNING", logger="app.services.assistant"):
+        assert client.post("/assistant/ask", json=question).status_code == 503
+    assert caplog.text.count("Gemini error 503") == 2 and "still overloaded" in caplog.text
+
+    caplog.clear()
+    replies[:] = [httpx.Response(200, json={"candidates": [{"finishReason": "MALFORMED_FUNCTION_CALL"}]})]
+    with caplog.at_level("WARNING", logger="app.services.assistant"):
+        assert client.post("/assistant/ask", json=question).status_code == 502
+    assert "finishReason=MALFORMED_FUNCTION_CALL" in caplog.text and "Секретный" not in caplog.text

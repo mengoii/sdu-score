@@ -1,6 +1,7 @@
 """Football questions answered from SDU match reports and cross-tournament player records."""
 
 import json
+import logging
 import re
 from datetime import datetime
 from time import sleep
@@ -22,6 +23,8 @@ from app.services.players import list_players
 from app.services.stats import compare_players, standings, team_analytics, top_scorers
 from app.services.teams import get_team, list_teams
 from app.services.tournaments import get_tournament, get_tournament_detail, list_tournaments
+
+logger = logging.getLogger(__name__)
 
 INSTRUCTIONS = (
     "You are SDU Score's football assistant. Answer briefly in the language of the question. "
@@ -353,6 +356,19 @@ def _card_answer(match, question):
                                 else "No matching cards are recorded in the match timeline.")
 
 
+def _log_gemini_error(response, mode, tools):
+    """Writes Gemini's own error text to the server log (Render → Logs) so a failure can be explained.
+
+    Only the status, the request mode, the number of tools and the start of Gemini's reply are written:
+    never the API key (it is in a header, and is masked here as well) and never the user's question.
+    """
+    text = " ".join(response.text.split())[:500]
+    key = settings.gemini_api_key.get_secret_value().strip()
+    if key:
+        text = text.replace(key, "***")
+    logger.warning("Gemini error %s (mode %s, %d tools): %s", response.status_code, mode, len(tools or []), text)
+
+
 def _generate(client, contents, mode, tools):
     try:
         payload = {
@@ -366,18 +382,27 @@ def _generate(client, contents, mode, tools):
         path = f"/v1beta/models/{settings.gemini_model}:generateContent"
         response = client.post(path, json=payload)
         if response.status_code in (502, 503, 504):
+            _log_gemini_error(response, mode, tools)
             sleep(1)
             response = client.post(path, json=payload)
+        if response.status_code >= 400:
+            _log_gemini_error(response, mode, tools)
         if response.status_code in (502, 503, 504):
             raise HTTPException(503, "Сервис ИИ временно недоступен. Попробуйте чуть позже.")
         if response.status_code == 429:
             raise HTTPException(429, "Достигнут лимит запросов. Попробуйте позже.")
         response.raise_for_status()
-        content = response.json()["candidates"][0]["content"]
-        if not isinstance(content.get("parts"), list):
+        data = response.json()
+        candidate = (data.get("candidates") or [{}])[0]
+        content = candidate.get("content")
+        if not isinstance(content, dict) or not isinstance(content.get("parts"), list):
+            # A reply without text or tool calls: keep only Gemini's reason (no question, no answer text).
+            logger.warning("Gemini reply without parts (mode %s): finishReason=%s blockReason=%s", mode,
+                           candidate.get("finishReason"), (data.get("promptFeedback") or {}).get("blockReason"))
             raise ValueError("Missing response parts")
         return content
     except (httpx.HTTPError, LookupError, ValueError, AttributeError, TypeError) as exc:
+        logger.warning("Gemini reply not usable (mode %s): %s", mode, type(exc).__name__)
         raise HTTPException(502, "Помощник не смог ответить. Попробуйте позже.") from exc
 
 
